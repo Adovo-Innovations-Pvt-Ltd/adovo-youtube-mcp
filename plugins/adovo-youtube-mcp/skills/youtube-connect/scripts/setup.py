@@ -1,0 +1,356 @@
+"""Local installer and explicit OAuth entry point. No shell, downloads or telemetry."""
+import argparse
+from copy import deepcopy
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+SKILL = Path(__file__).resolve().parent.parent
+PAYLOAD = SKILL / "assets" / "connector"
+CORE = {"launch.py", "youtube_mcp.py", "google_broker.py", "youtube_publication.py", "test_youtube_mcp.py", "test_publication.py"}
+TOOLS = ["list_connections", "get_channel", "list_videos", "get_video_details", "get_analytics", "prepare_publication", "publish_publication", "get_publication_status", "prepare_video_update", "apply_video_update", "get_video_captions", "prepare_video_asset_update", "apply_video_asset_update"]
+PREVIOUS_READBACK = {
+    "launch.py": "e3a9a66a55c43219ec302bea2b12d45ec3b3fa6fba6b546783b6c42509537500",
+    "youtube_mcp.py": "d2c24c4bb780cfebd32b86a67aa817ab920e7f2ce6d07bac3a048d617409464b",
+    "google_broker.py": "03b4842e798889eea6936f2256dd10f369b65810a9a8a10312824d7ca5f48e54",
+    "youtube_publication.py": "9c3a183c05485abca909139db59486f4c35cc4540fadfb6503b848b430965b47",
+    "test_youtube_mcp.py": "f6430bcb5ffa2cf8aa37e2822b0a16c2008dc53f7b1ebbecdb40658485cd6bfa",
+    "test_publication.py": "5ae7d6a1fb2a996b12dac5e5ec8c188ed2e4eee575af7eb60f0f2f6a827a715c",
+}
+PREVIOUS = {
+    "launch.py": "e3a9a66a55c43219ec302bea2b12d45ec3b3fa6fba6b546783b6c42509537500",
+    "youtube_mcp.py": "86e04f5b74bcc2fada22af5ddd69a1c24e0ded6ab009729216811a2edf2fce69",
+    "google_broker.py": "03b4842e798889eea6936f2256dd10f369b65810a9a8a10312824d7ca5f48e54",
+    "youtube_publication.py": "03875b8a70592a1de9bf62b59603e42a24e32c6b0c3cc217127cceb09a241723",
+    "test_youtube_mcp.py": "a3bfdc4c19d43aeaabeb9cc745222790b80206c044bfb420f46bb8fabbb36f28",
+    "test_publication.py": "cb0dad1319bf155f0c8127d20555c3929170c5254fa39ae2cf4fbe091b8813d6",
+}
+PREVIOUS_UPDATE = {
+    "launch.py": "e3a9a66a55c43219ec302bea2b12d45ec3b3fa6fba6b546783b6c42509537500",
+    "youtube_mcp.py": "dd88c27700431a00d1a743350b652364a80ce59474cb5ede2a38243ee7f3de8c",
+    "google_broker.py": "03b4842e798889eea6936f2256dd10f369b65810a9a8a10312824d7ca5f48e54",
+    "youtube_publication.py": "2cdb6ca0a0b3297e1072b47bbf6eb504e392a7b930d3021cec1413e1629e6c07",
+    "test_youtube_mcp.py": "f6430bcb5ffa2cf8aa37e2822b0a16c2008dc53f7b1ebbecdb40658485cd6bfa",
+    "test_publication.py": "3d38f16041b54a7c66324a9b8411fe799012000e0f722c4f89578de59c907116",
+}
+PREVIOUS_PENDING = {
+    "launch.py": "e3a9a66a55c43219ec302bea2b12d45ec3b3fa6fba6b546783b6c42509537500",
+    "youtube_mcp.py": "92c128398b5a331d251b9b60b501b66c7eb5b029518352661dd2326965ae7d52",
+    "google_broker.py": "03b4842e798889eea6936f2256dd10f369b65810a9a8a10312824d7ca5f48e54",
+    "youtube_publication.py": "2d74e79c11e6ace761e9aeab2527638c6026700b28485272d7d662c60d10e9db",
+    "test_youtube_mcp.py": "f6430bcb5ffa2cf8aa37e2822b0a16c2008dc53f7b1ebbecdb40658485cd6bfa",
+    "test_publication.py": "096995dd2c50f2f60f2140d76533cc7ba17cdef2658dad20473b8453dc069fda",
+}
+LEGACY = {
+    "launch.py": "ed916e4f47e785e56a0333a21998e0465a09d1491676878f49107321e360141d",
+    "youtube_mcp.py": "2f17aa6b71e5b6acea915f5ae8bfb35835fb2a7206de5dd1794896975af0ddf4",
+    "google_broker.py": "537cbc9f6b3caa8c38c341ec42a6f3d1d06d64e42733047c03ac8f36ba83f98a",
+    "youtube_publication.py": "03875b8a70592a1de9bf62b59603e42a24e32c6b0c3cc217127cceb09a241723",
+    "test_youtube_mcp.py": "88804c44395721708fff1a88eb38ed2ba3bf6c539183510eddfcb2f7266b9ecf",
+    "test_publication.py": "cb0dad1319bf155f0c8127d20555c3929170c5254fa39ae2cf4fbe091b8813d6",
+}
+
+
+class SetupError(Exception):
+    pass
+
+
+def require(value, message):
+    if not value:
+        raise SetupError(message)
+
+
+def regular(path, private=False):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid(), "Expected a local file owned by the current user.")
+    require(not private or not info.st_mode & 0o077, "Private configuration must be owner-only.")
+    return path.read_bytes()
+
+
+def hashes(root):
+    lines = regular(root / "SHA256SUMS").decode().splitlines()
+    result = {}
+    for line in lines:
+        digest, name = line.split("  ", 1)
+        require(name in CORE and re.fullmatch(r"[a-f0-9]{64}", digest) and name not in result, "Invalid source manifest.")
+        result[name] = digest
+    require(set(result) == CORE, "Incomplete source manifest.")
+    for name, digest in result.items():
+        require(hashlib.sha256(regular(root / name)).hexdigest() == digest, "Connector source changed; review it before setup.")
+    return result
+
+
+def safe_directories(path, home):
+    require(path.is_relative_to(home) and path != home, "Installation paths must be inside the selected user's home.")
+    for directory in (path, *path.parents):
+        if directory == home.parent:
+            break
+        if directory.exists() or directory.is_symlink():
+            info = directory.lstat()
+            require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid(), "Setup refuses symlinked or differently owned directories.")
+
+
+def configuration(home):
+    path = home / ".codex" / "config.toml"
+    safe_directories(path.parent, home)
+    raw = regular(path) if path.exists() or path.is_symlink() else b""
+    require(len(raw) <= 2 * 1024 * 1024, "Codex configuration is too large to update safely.")
+    return path, raw, tomllib.loads(raw.decode())
+
+
+def install_root(home, config):
+    entry = config.get("mcp_servers", {}).get("youtube_local")
+    if entry is None:
+        root = home / "Library" / "Application Support" / "Adovo YouTube MCP"
+        if root.exists():
+            require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "An unrecognized connector already occupies the installation folder.")
+    else:
+        require(isinstance(entry, dict), "Existing youtube_local configuration is not a table.")
+        args = entry.get("args", [])
+        require(isinstance(args, list) and len(args) == 4 and args[:2] == ["-I", "-B"] and args[-1] == "serve" and isinstance(args[2], str),
+                "Existing youtube_local registration is unfamiliar; it has not been changed.")
+        launch = Path(args[2])
+        require(launch.is_absolute() and launch.name == "launch.py", "Expected an absolute reviewed launcher path.")
+        root = launch.parent
+        safe_directories(root, home)
+        require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "Existing connector source needs review before updating.")
+    safe_directories(root, home)
+    return root
+
+
+def client_configuration(path, private=True):
+    value = json.loads(regular(path, private=private)).get("installed", {})
+    require(isinstance(value, dict) and re.fullmatch(r"[A-Za-z0-9_-]+\.apps\.googleusercontent\.com", value.get("client_id", "")), "Expected the app's Desktop OAuth configuration.")
+    if "client_secret" in value:
+        secret = value["client_secret"]
+        require(isinstance(secret, str) and 1 <= len(secret) <= 512 and not any(ord(c) < 32 for c in secret), "Invalid optional Desktop OAuth client secret.")
+    return {"installed": {key: value[key] for key in ("client_id", "client_secret") if key in value}}
+
+
+def toml_value(value):
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return json.dumps(value, allow_nan=False)
+    if isinstance(value, list):
+        return "[" + ", ".join(toml_value(v) for v in value) + "]"
+    raise SetupError("Existing MCP settings contain an unsupported value; configuration was not changed.")
+
+
+def table_text(path, values):
+    result = ["[" + ".".join(json.dumps(k) for k in path) + "]"]
+    result += [json.dumps(k) + " = " + toml_value(v) for k, v in values.items() if not isinstance(v, dict)]
+    for key, value in values.items():
+        if isinstance(value, dict):
+            result += ["", table_text([*path, key], value)]
+    return "\n".join(result)
+
+
+def edited_config(raw, root, python):
+    original = tomllib.loads(raw.decode())
+    wanted = deepcopy(original.get("mcp_servers", {}).get("youtube_local", {}))
+    wanted.update(command=str(python), args=["-I", "-B", str(root / "launch.py"), "serve"], enabled=True, enabled_tools=TOOLS)
+    wanted["startup_timeout_sec"] = max(15, wanted.get("startup_timeout_sec", 15))
+    wanted["tool_timeout_sec"] = max(600, wanted.get("tool_timeout_sec", 600))
+    kept, target = [], False
+    for line in raw.decode().splitlines(keepends=True):
+        if re.match(r"^\s*\[", line):
+            try:
+                header = tomllib.loads(line)
+                target = "youtube_local" in header.get("mcp_servers", {})
+            except tomllib.TOMLDecodeError:
+                target = False
+        if not target:
+            kept.append(line)
+    result = "".join(kept).rstrip() + "\n\n" + table_text(["mcp_servers", "youtube_local"], wanted) + "\n"
+    parsed = tomllib.loads(result)
+    require(parsed["mcp_servers"].pop("youtube_local") == wanted, "Could not safely serialize MCP settings.")
+    expected = deepcopy(original)
+    expected.setdefault("mcp_servers", {}).pop("youtube_local", None)
+    require(parsed == expected, "Unrelated Codex settings would change; setup stopped without writing configuration.")
+    return result.encode()
+
+
+def write_new(path, data):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def install(home, transaction, managed=False, allow_unconfigured=False):
+    reviewed = hashes(PAYLOAD)
+    path, raw, config = configuration(home)
+    root = install_root(home, config)
+    private = root / ".private"
+    safe_directories(private, home)
+    safe_directories(root / "uploads", home)
+    for directory in (private, root / "uploads"):
+        require(not directory.exists() or not directory.stat().st_mode & 0o077, "Existing private/uploads directories must already be owner-only.")
+    client_path = private / "client_secret.json"
+    bundled_path = SKILL / "assets" / "google-desktop-client.json"
+    bundled_client = client_configuration(bundled_path, private=False) if bundled_path.exists() else None
+    if client_path.exists() or client_path.is_symlink():
+        existing = client_configuration(client_path)
+        require(bundled_client is None or existing["installed"]["client_id"] == bundled_client["installed"]["client_id"], "The existing installation uses another Google app; saved grants were left unchanged.")
+    else:
+        require(bundled_client is not None or allow_unconfigured, "The release app configuration has not been provisioned. No Google sign-in or local installation was started. Existing installations can reuse their protected configuration.")
+    result = edited_config(raw, root, Path(sys.executable).resolve()) if not managed else raw
+    if not managed:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    private.mkdir(mode=0o700, exist_ok=True)
+    (root / "uploads").mkdir(mode=0o700, exist_ok=True)
+    backup = root / ("source-before-setup-" + transaction)
+    old_names = [name for name in (*CORE, "SHA256SUMS") if (root / name).exists()]
+    if old_names:
+        backup.mkdir(mode=0o700)
+        for name in old_names:
+            write_new(backup / name, regular(root / name))
+    pending = root / (".setup-" + transaction)
+    pending.mkdir(mode=0o700)
+    try:
+        for name in (*sorted(CORE), "SHA256SUMS"):
+            write_new(pending / name, regular(PAYLOAD / name))
+        require(hashes(pending) == reviewed, "Staged source verification failed.")
+        for name in (*sorted(CORE), "SHA256SUMS"):
+            os.replace(pending / name, root / name)
+        if not client_path.exists() and bundled_client is not None:
+            write_new(client_path, json.dumps(bundled_client).encode())
+        require(managed or configuration(home)[1] == raw, "Codex settings changed during setup; registration was not overwritten. Retry setup.")
+        if result != raw:
+            temporary = path.parent / (".youtube-mcp-" + transaction + ".tmp")
+            write_new(temporary, result)
+            if raw:
+                write_new(path.parent / ("config.toml.youtube-backup-" + transaction), raw)
+            os.replace(temporary, path)
+    except BaseException:
+        for name in old_names:
+            os.replace(backup / name, root / name)
+        raise
+    finally:
+        shutil.rmtree(pending)
+    return {"installed": True, "connector": str(root), "codex_registered": not managed, "registration_managed_by_plugin": managed,
+            "google_sign_in_started": False, "next": "Ask to connect a YouTube account when ready. Choose View & Analytics or Publish & Manage, then Add another channel or Done in this chat. Channel connections do not require restarting Codex."}
+
+
+def install_profile(home, root, transaction, temporary, managed=False):
+    def sub(path):
+        return "(subpath " + json.dumps(str(path)) + ")"
+    def literal(path):
+        return "(literal " + json.dumps(str(path)) + ")"
+    config = home / ".codex"
+    reads = [Path(p) for p in ("/System", "/Library", "/usr", "/bin", "/sbin", "/dev", "/private/etc")]
+    reads += [SKILL, Path(sys.base_prefix).resolve(), root, temporary] + ([] if managed else [config])
+    writes = [sub(root), sub(temporary)] + ([] if managed else [literal(config), literal(config / "config.toml"),
+              literal(config / (".youtube-mcp-" + transaction + ".tmp")),
+              literal(config / ("config.toml.youtube-backup-" + transaction))])
+    writes += [literal(p) for p in root.parents if p != home and p.is_relative_to(home)]
+    return "\n".join(["(version 1)", "(deny default)", "(deny network*)", "(allow sysctl-read mach-lookup ipc-posix-shm)",
+                      "(allow file-read-metadata file-test-existence)", '(allow file-read* (literal "/"))',
+                      "(allow file-read* file-map-executable " + " ".join(sub(p) for p in reads) + ")",
+                      "(allow file-read* " + literal(config / "config.toml") + ")" if managed else "",
+                      "(allow file-write* " + " ".join(writes) + ")",
+                      "(allow process-exec " + literal(Path(sys.executable).resolve()) + ")"])
+
+
+def rpc(root, calls, offline=True):
+    requests = [{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}]
+    requests += [{"jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}} for i, (name, arguments) in enumerate(calls)]
+    args = [sys.executable, "-I", "-B", str(root / "launch.py"), "serve"] + (["--offline"] if offline else [])
+    result = subprocess.run(args, input="".join(json.dumps(r) + "\n" for r in requests), text=True,
+                            capture_output=True, timeout=90, env={"PATH": "/usr/bin:/bin"})
+    require(result.returncode == 0, "The contained MCP could not start. Check source integrity and local configuration.")
+    rows = [json.loads(line) for line in result.stdout.splitlines()]
+    require(len(rows) == len(requests), "Unexpected MCP response.")
+    output = {"server": rows[0]["result"]["serverInfo"], "results": []}
+    for row in rows[1:]:
+        value = row["result"]
+        require(not value.get("isError"), value["content"][0]["text"] if value.get("isError") else "")
+        output["results"].append(json.loads(value["content"][0]["text"]))
+    return output
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["plan", "install", "connections", "check", "connect", "serve"])
+    parser.add_argument("--home", type=Path, default=Path.home(), help="Isolated home for acceptance tests; otherwise the current user's home.")
+    parser.add_argument("--allow-google", action="store_true")
+    parser.add_argument("--publishing", action="store_true")
+    parser.add_argument("--channel-id")
+    parser.add_argument("--worker", help=argparse.SUPPRESS)
+    parser.add_argument("--plugin-managed", action="store_true")
+    parser.add_argument("--allow-unconfigured", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    require(sys.platform == "darwin" and sys.version_info >= (3, 11), "This build requires macOS and Python 3.11+ available to Codex.")
+    require(not args.publishing or args.action == "connect", "Publishing consent is available only through an explicit connection request.")
+    home = args.home.absolute()
+    require(home.exists() and not home.is_symlink() and home.stat().st_uid == os.getuid(), "Use a local home or test directory owned by the current user.")
+    hashes(PAYLOAD)
+    managed = args.plugin_managed or (SKILL.parent.parent / "plugin.json").is_file()
+    path, raw, config = configuration(home)
+    root = install_root(home, config)
+    if args.action == "plan":
+        print(json.dumps({"installed": (root / "launch.py").exists(), "connector": str(root), "codex_config": str(path),
+                          "requires_update": not (root / "launch.py").exists() or hashes(root) != hashes(PAYLOAD),
+                          "google_sign_in_started": False, "bundled_app_configuration": (SKILL / "assets" / "google-desktop-client.json").is_file()}))
+    elif args.action in ("install", "serve"):
+        require(args.action != "serve" or managed, "MCP bootstrap must be managed by the plugin.")
+        if args.action == "serve" and (root / "launch.py").is_file() and hashes(root) == hashes(PAYLOAD) and \
+                ((root / ".private/client_secret.json").exists() or not (SKILL / "assets/google-desktop-client.json").exists()):
+            os.execve(sys.executable, [sys.executable, "-I", "-B", str(root / "launch.py"), "serve"], {"PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"})
+        if args.worker:
+            require(re.fullmatch(r"[a-f0-9]{24}", args.worker), "Invalid setup transaction.")
+            print(json.dumps(install(home, args.worker, managed, args.allow_unconfigured)))
+        else:
+            token = secrets.token_hex(12)
+            with tempfile.TemporaryDirectory(prefix="youtube-setup-") as scratch:
+                command = ["/usr/bin/sandbox-exec", "-p", install_profile(home, root, token, Path(scratch).resolve(), managed),
+                           sys.executable, "-I", "-B", str(Path(__file__).resolve()), "install", "--home", str(home), "--worker", token]
+                if managed:
+                    command.append("--plugin-managed")
+                if args.action == "serve":
+                    command.append("--allow-unconfigured")
+                result = subprocess.run(command, capture_output=args.action == "serve", env={"PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "TMPDIR": scratch})
+                if args.action == "install":
+                    return result.returncode
+                require(result.returncode == 0, "The plugin's local server preparation failed safely.")
+            os.execve(sys.executable, [sys.executable, "-I", "-B", str(root / "launch.py"), "serve"], {"PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"})
+    else:
+        require((root / "launch.py").is_file(), "Install the local connector before connecting an account.")
+        if args.action == "connect":
+            require(args.allow_google, "Connect requires an explicit user request and --allow-google. Setup never starts sign-in.")
+            require(hashes(root) == hashes(PAYLOAD), "Update the local connector before using chat-based connection setup.")
+            command = [sys.executable, "-I", "-B", str(root / "launch.py"), "authorize", "--allow-google", "--json-events"]
+            if args.publishing:
+                command.append("--publishing")
+            os.execve(sys.executable, command, {"PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"})
+        elif args.action == "connections":
+            print(json.dumps(rpc(root, [("list_connections", {})])))
+        else:
+            require(args.allow_google and args.channel_id and re.fullmatch(r"UC[A-Za-z0-9_-]{22}", args.channel_id), "Check requires a selected channel and permission for Google API reads.")
+            print(json.dumps(rpc(root, [("get_channel", {"channel_id": args.channel_id})], offline=False)))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except SetupError as exc:
+        print(json.dumps({"error": str(exc)}), file=sys.stderr if "serve" in sys.argv else sys.stdout)
+        sys.exit(1)
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        print(json.dumps({"error": "YouTube setup could not complete safely. Existing account tokens were preserved. Check source hashes, path ownership, OAuth configuration and Codex settings."}), file=sys.stderr if "serve" in sys.argv else sys.stdout)
+        sys.exit(1)

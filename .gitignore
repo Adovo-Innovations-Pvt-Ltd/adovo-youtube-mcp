@@ -1,0 +1,17 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+.private/
+uploads/
+.env
+.env.*
+**/google-desktop-client.json
+**/client_secret*.json
+**/source-before-setup-*/
+**/.setup-*/
+dist/
+*.mov
+*.mp4
+*.srt
+*.vtt
+*.log

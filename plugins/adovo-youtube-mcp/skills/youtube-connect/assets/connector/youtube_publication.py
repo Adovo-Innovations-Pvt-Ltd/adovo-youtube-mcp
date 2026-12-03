@@ -1,0 +1,792 @@
+"""Reviewed publication plans and fixed YouTube upload operations; standard library only.
+
+Publication patterns informed by youtube-kit 0.8.0 (MIT), copyright Eugene Kosharnyi.
+Its unchanged license and selected source are preserved under upstream/.
+"""
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import time
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+PUBLISH_SCOPE = 'https://www.googleapis.com/auth/youtube.force-ssl'
+CHUNK_BYTES = 8 * 1024 * 1024
+VIDEO_ID = re.compile(r'[A-Za-z0-9_-]{11}\Z')
+CAPTION_ID = re.compile(r'[A-Za-z0-9_-]{1,200}\Z')
+ASSET_NAME = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9_.-]{0,180}\Z')
+LANGUAGE = re.compile(r'[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*\Z')
+STATUS_FIELDS = {'privacyStatus', 'license', 'embeddable', 'publicStatsViewable',
+                 'selfDeclaredMadeForKids', 'containsSyntheticMedia'}
+SNIPPET_FIELDS = {'title', 'description', 'tags', 'categoryId', 'defaultLanguage', 'defaultAudioLanguage'}
+
+
+class PublicationError(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise PublicationError(message)
+
+
+def timestamp(value, *, future=False):
+    require(isinstance(value, str) and len(value) <= 40, 'Use an ISO 8601 timestamp with an explicit timezone.')
+    try:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        raise PublicationError('Use an ISO 8601 timestamp with an explicit timezone.') from None
+    require(parsed.tzinfo is not None, 'Publication time needs an explicit timezone offset.')
+    require(not future or parsed > datetime.now(timezone.utc), 'Publication time is in the past. The video remains private.')
+    return parsed.astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
+
+
+def text(value, maximum, label, *, required=False, byte_limit=False):
+    require(isinstance(value, str) and (not required or bool(value.strip())), 'Invalid ' + label + '.')
+    require((len(value.encode('utf-8')) if byte_limit else len(value)) <= maximum, label + ' exceeds the YouTube limit.')
+    require('\x00' not in value, 'Invalid ' + label + '.')
+    return value
+
+
+def validate_metadata(body, *, initial=True):
+    require(isinstance(body, dict) and not set(body) - {'snippet', 'status', 'paidProductPlacementDetails', 'localizations', 'recordingDetails'}, 'Unsupported video metadata part.')
+    snippet, status = body.get('snippet'), body.get('status')
+    require(isinstance(snippet, dict) and not set(snippet) - SNIPPET_FIELDS, 'Unsupported snippet field.')
+    text(snippet.get('title'), 100, 'title', required=True)
+    require(not any(c in snippet['title'] for c in '<>'), 'Titles cannot contain angle brackets.')
+    text(snippet.get('description', ''), 5000, 'description', byte_limit=True)
+    require(isinstance(snippet.get('categoryId'), str) and re.fullmatch(r'[0-9]{1,4}', snippet['categoryId']), 'Specify a valid video category ID.')
+    tags = snippet.get('tags', [])
+    require(isinstance(tags, list) and all(isinstance(t, str) and t.strip() and '\x00' not in t for t in tags), 'Invalid tags.')
+    require(sum(len(t) + (2 if ' ' in t else 0) for t in tags) + max(0, len(tags) - 1) <= 500, 'Tags exceed YouTube\'s 500-character combined limit.')
+    for key in ('defaultLanguage', 'defaultAudioLanguage'):
+        require(key not in snippet or isinstance(snippet[key], str) and LANGUAGE.fullmatch(snippet[key]), 'Invalid video language.')
+    validate_status(status, schedule=False)
+    require(not initial or status['privacyStatus'] == 'private', 'Initial uploads must remain private until all publication assets are ready.')
+    paid = body.get('paidProductPlacementDetails', {})
+    require(isinstance(paid, dict) and not set(paid) - {'hasPaidProductPlacement'} and all(type(v) is bool for v in paid.values()), 'Invalid paid-promotion declaration.')
+    localizations = body.get('localizations', {})
+    require(isinstance(localizations, dict) and len(localizations) <= 50, 'Invalid localizations.')
+    for language, values in localizations.items():
+        require(LANGUAGE.fullmatch(language) and isinstance(values, dict) and set(values) == {'title', 'description'}, 'Invalid localized metadata.')
+        text(values['title'], 100, 'localized title', required=True)
+        require(not any(c in values['title'] for c in '<>'), 'Localized titles cannot contain angle brackets.')
+        text(values['description'], 5000, 'localized description', byte_limit=True)
+    require(not localizations or snippet.get('defaultLanguage'), 'Localized metadata requires the default language.')
+    recording = body.get('recordingDetails', {})
+    require(isinstance(recording, dict) and not set(recording) - {'recordingDate'}, 'Invalid recording metadata.')
+    if recording:
+        timestamp(recording['recordingDate'])
+
+
+def validate_status(status, *, schedule=True):
+    require(isinstance(status, dict) and not set(status) - STATUS_FIELDS - ({'publishAt'} if schedule else set()), 'Unsupported video status field.')
+    require(status.get('privacyStatus') in ('private', 'unlisted', 'public'), 'Choose private, unlisted or public visibility.')
+    require(status.get('license', 'youtube') in ('youtube', 'creativeCommon'), 'Invalid video license.')
+    require(all(type(v) is bool for k, v in status.items() if k not in ('privacyStatus', 'license', 'publishAt')), 'Invalid video disclosure or visibility setting.')
+    if 'publishAt' in status:
+        require(status['privacyStatus'] == 'private', 'Scheduled videos must be private.')
+        timestamp(status['publishAt'], future=True)
+
+
+def asset(uploads, name, *, kind, expected=None, full_hash=True):
+    require(isinstance(name, str) and ASSET_NAME.fullmatch(name) and not name.startswith('.') and '..' not in name, 'Use a staged asset filename, without directories.')
+    require(not uploads.is_symlink() and uploads.is_dir() and stat.S_IMODE(uploads.stat().st_mode) == 0o700, 'The uploads directory must be local and owner-only (700).')
+    try:
+        fd = os.open(uploads / name, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        raise PublicationError('The staged asset is missing or cannot be opened safely: ' + name) from None
+    with os.fdopen(fd, 'rb') as handle:
+        info = os.fstat(handle.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077, 'Staged assets must be regular owner-only files (600).')
+        extension = Path(name).suffix.lower()
+        if kind == 'video':
+            require(extension in ('.mp4', '.mov', '.webm', '.mkv', '.m4v') and 0 < info.st_size <= 256 * 1024**3, 'Use a non-empty supported video file, at most 256 GB.')
+            mime = 'application/octet-stream'
+        elif kind == 'thumbnail':
+            signature = handle.read(12)
+            mime = 'image/png' if signature.startswith(b'\x89PNG\r\n\x1a\n') else 'image/jpeg' if signature.startswith(b'\xff\xd8\xff') else None
+            require(mime and info.st_size <= 50 * 1024**2, 'Use a JPEG or PNG cover, at most 50 MB.')
+        else:
+            require(extension in ('.srt', '.vtt') and 0 < info.st_size <= 100 * 1024**2, 'Captions need a timed SRT or VTT file, at most 100 MB. Untimed transcript auto-sync is unavailable.')
+            try:
+                caption = handle.read().decode('utf-8-sig')
+            except UnicodeDecodeError:
+                raise PublicationError('Caption files must use UTF-8.') from None
+            require(re.search(r'\d{1,2}:\d{2}(?::\d{2})?[,.]\d{3}\s+-->\s+\d{1,2}:\d{2}(?::\d{2})?[,.]\d{3}', caption), 'The caption file has no timed cues. Supply timed SRT or VTT.')
+            mime = 'application/octet-stream'
+        result = {'name': name, 'size': info.st_size, 'mtime_ns': info.st_mtime_ns, 'inode': info.st_ino, 'mime': mime}
+        if full_hash:
+            handle.seek(0)
+            digest = hashlib.sha256()
+            while chunk := handle.read(1024 * 1024):
+                digest.update(chunk)
+            result['sha256'] = digest.hexdigest()
+        require((info.st_size, info.st_mtime_ns, info.st_ino) == (os.fstat(handle.fileno()).st_size, os.fstat(handle.fileno()).st_mtime_ns, os.fstat(handle.fileno()).st_ino), 'Asset changed during review.')
+    if expected:
+        require(all(result[k] == expected.get(k) for k in result), 'A staged asset changed after review. Prepare the publication again.')
+        result['sha256'] = expected['sha256']
+    return result
+
+
+def metadata_from_manifest(manifest):
+    allowed = {'publication_id', 'video', 'thumbnail', 'captions', 'title', 'description', 'tags', 'hashtags', 'category_id',
+               'language', 'audio_language', 'privacy', 'publish_at', 'made_for_kids', 'paid_promotion', 'synthetic_media',
+               'notify_subscribers', 'license', 'embeddable', 'public_stats_viewable', 'recording_date', 'localizations', 'playlists'}
+    require(isinstance(manifest, dict) and not set(manifest) - allowed, 'Unsupported publication field; no fields are silently discarded.')
+    for field in ('publication_id', 'video', 'title', 'category_id', 'privacy', 'made_for_kids', 'paid_promotion', 'synthetic_media'):
+        require(field in manifest, 'The publication manifest needs ' + field + '.')
+    require(isinstance(manifest['publication_id'], str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,99}', manifest['publication_id']), 'Use a stable publication_id for this channel and content item.')
+    description = text(manifest.get('description', ''), 5000, 'description', byte_limit=True)
+    hashtags = manifest.get('hashtags', [])
+    require(isinstance(hashtags, list) and all(isinstance(h, str) and re.fullmatch(r'#?[^\s#<>]+', h) for h in hashtags), 'Invalid hashtags.')
+    extras = ['#' + h.lstrip('#') for h in hashtags if '#' + h.lstrip('#') not in description.split()]
+    if extras:
+        description = description.rstrip() + '\n\n' + ' '.join(extras)
+    snippet = {'title': manifest['title'], 'description': description, 'tags': manifest.get('tags', []), 'categoryId': manifest['category_id']}
+    for source, target in (('language', 'defaultLanguage'), ('audio_language', 'defaultAudioLanguage')):
+        if source in manifest:
+            snippet[target] = manifest[source]
+    status = {'privacyStatus': manifest['privacy'], 'selfDeclaredMadeForKids': manifest['made_for_kids'],
+              'containsSyntheticMedia': manifest['synthetic_media'], 'license': manifest.get('license', 'youtube'),
+              'embeddable': manifest.get('embeddable', True), 'publicStatsViewable': manifest.get('public_stats_viewable', True)}
+    if manifest.get('publish_at'):
+        status['publishAt'] = timestamp(manifest['publish_at'], future=True)
+    validate_status(status)
+    require(type(manifest['paid_promotion']) is bool and type(manifest.get('notify_subscribers', False)) is bool, 'Specify boolean paid-promotion and notification settings.')
+    body = {'snippet': snippet, 'status': {k: v for k, v in status.items() if k != 'publishAt'} | {'privacyStatus': 'private'},
+            'paidProductPlacementDetails': {'hasPaidProductPlacement': manifest['paid_promotion']}}
+    if manifest.get('localizations'):
+        body['localizations'] = manifest['localizations']
+    if manifest.get('recording_date'):
+        body['recordingDetails'] = {'recordingDate': timestamp(manifest['recording_date'])}
+    validate_metadata(body)
+    return body, status
+
+
+def update_snapshot(video):
+    snippet = {key: value for key, value in video.get('snippet', {}).items() if key in SNIPPET_FIELDS}
+    snippet.setdefault('description', '')
+    snippet.setdefault('tags', [])
+    validate_metadata({'snippet': snippet, 'status': {'privacyStatus': 'private'}})
+    status = {key: value for key, value in video.get('status', {}).items() if key in STATUS_FIELDS | {'publishAt'}}
+    return {'snippet': snippet, 'status': status}
+
+
+def same_update_snapshot(actual, expected, *, allow_audio_default=False):
+    def normalized(value):
+        return {**value, 'snippet': {**value['snippet'], 'tags': sorted(value['snippet'].get('tags', []))}}
+    actual, expected = normalized(actual), normalized(expected)
+    if allow_audio_default and 'defaultAudioLanguage' not in expected['snippet']:
+        actual['snippet'].pop('defaultAudioLanguage', None)
+    return actual == expected
+
+
+def caption_digest(value):
+    """Compare timed text across SRT/VTT conversion, excluding presentation settings."""
+    require(isinstance(value, str) and len(value.encode('utf-8')) <= 8 * 1024**2, 'Caption verification supports UTF-8 text up to 8 MB.')
+    cues = []
+    pattern = r'(?:(\d{1,3}):)?(\d{2}):(\d{2})[,.](\d{3})'
+    for block in re.split(r'\n\s*\n', value.lstrip('\ufeff').replace('\r\n', '\n').replace('\r', '\n').strip()):
+        lines = block.splitlines()
+        indexes = [i for i, line in enumerate(lines) if '-->' in line]
+        if not indexes:
+            require(block.startswith(('WEBVTT', 'NOTE', 'STYLE', 'REGION')), 'Unrecognized caption block.')
+            continue
+        require(len(indexes) == 1 and indexes[0] <= 1, 'Invalid timed caption block.')
+        index = indexes[0]
+        match = re.fullmatch(pattern + r'\s+-->\s+' + pattern + r'(?:[ \t]+[^\n]*)?', lines[index].strip())
+        require(match is not None and index + 1 < len(lines), 'Invalid caption timing or empty cue.')
+        values = [int(v or 0) for v in match.groups()]
+        require(all(values[i] < 60 for i in (1, 2, 5, 6)), 'Invalid caption minutes or seconds.')
+        start = ((values[0] * 60 + values[1]) * 60 + values[2]) * 1000 + values[3]
+        end = ((values[4] * 60 + values[5]) * 60 + values[6]) * 1000 + values[7]
+        require(start < end, 'Caption cues must have positive duration.')
+        cues.append([start, end, '\n'.join(line.rstrip() for line in lines[index + 1:])])
+    require(bool(cues), 'The caption file has no timed cues.')
+    return hashlib.sha256(json.dumps(cues, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+
+
+def caption_snapshot(track):
+    fields = {'videoId', 'trackKind', 'language', 'name', 'audioTrackType', 'isCC', 'isLarge', 'isEasyReader', 'isDraft'}
+    return {key: value for key, value in track.get('snippet', {}).items() if key in fields}
+
+
+class Publisher:
+    def __init__(self, youtube, private, uploads, read, write):
+        self.youtube, self.private, self.uploads, self.read, self.write = youtube, private, uploads, read, write
+
+    def paths(self, plan_id):
+        require(isinstance(plan_id, str) and re.fullmatch(r'[a-f0-9]{64}', plan_id), 'Invalid publication plan ID.')
+        return self.private / ('pubplan-' + plan_id + '.json'), self.private / ('pubstate-' + plan_id + '.json')
+
+    @contextmanager
+    def locked(self, plan_id):
+        self.paths(plan_id)
+        fd = os.open(self.private / ('publock-' + plan_id), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            info = os.fstat(fd)
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077, 'Invalid publication lock.')
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise PublicationError('This publication is already being advanced in another process.') from None
+            yield
+        finally:
+            os.close(fd)
+
+    def prepare(self, channel_id, manifest_file):
+        require(isinstance(manifest_file, str) and ASSET_NAME.fullmatch(manifest_file) and manifest_file.endswith('.json') and '..' not in manifest_file and not manifest_file.startswith('.'), 'Use a manifest filename in the local uploads directory.')
+        require(not self.uploads.is_symlink(), 'The uploads directory cannot be a symlink.')
+        fd = os.open(self.uploads / manifest_file, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd) as handle:
+            info = os.fstat(handle.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077 and info.st_size <= 128 * 1024, 'Manifest must be an owner-only JSON file, at most 128 KB.')
+            manifest = json.load(handle)
+        body, status = metadata_from_manifest(manifest)
+        identity = self.youtube.channel(channel_id)
+        video = asset(self.uploads, manifest['video'], kind='video')
+        thumbnail = asset(self.uploads, manifest['thumbnail'], kind='thumbnail') if manifest.get('thumbnail') else None
+        captions = manifest.get('captions', [])
+        require(isinstance(captions, list) and len(captions) <= 50, 'Invalid caption tracks.')
+        tracks, names = [], set()
+        for track in captions:
+            require(isinstance(track, dict) and not set(track) - {'file', 'language', 'name', 'draft'} and isinstance(track.get('language'), str) and LANGUAGE.fullmatch(track['language']), 'Invalid caption track metadata.')
+            name = text(track.get('name', ''), 150, 'caption name')
+            require(type(track.get('draft', False)) is bool, 'Invalid caption draft flag.')
+            require((track['language'], name) not in names, 'Caption language/name pairs must be unique.')
+            names.add((track['language'], name))
+            tracks.append({'file': asset(self.uploads, track.get('file'), kind='caption'), 'language': track['language'], 'name': name, 'is_draft': track.get('draft', False)})
+        playlists = manifest.get('playlists', [])
+        require(isinstance(playlists, list) and len(playlists) <= 20 and all(isinstance(p, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', p) for p in playlists) and len(set(playlists)) == len(playlists), 'Invalid playlist IDs.')
+        plan = {'channel_id': channel_id, 'channel_title': identity['title'], 'publication_id': manifest['publication_id'],
+                'metadata': body, 'final_status': status, 'notify_subscribers': manifest.get('notify_subscribers', False),
+                'video': video, 'thumbnail': thumbnail, 'captions': tracks, 'playlists': playlists}
+        review = self.review(plan)
+        plan['confirmation_hash'] = hashlib.sha256(json.dumps(review, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        plan_id = hashlib.sha256((channel_id + '\n' + manifest['publication_id']).encode()).hexdigest()
+        plan_path, state_path = self.paths(plan_id)
+        with self.locked(plan_id):
+            if state_path.exists():
+                previous = self.read(plan_path)
+                state = self.read(state_path)
+                require(state['phase'] == 'prepared' or previous['confirmation_hash'] == plan['confirmation_hash'], 'This publication has already started with different content. Inspect its status; a new preview cannot silently replace it.')
+            else:
+                state = {'phase': 'prepared'}
+            self.write(plan_path, plan)
+            self.write(state_path, state)
+        return {'plan_id': plan_id, 'confirmation_hash': plan['confirmation_hash'], 'review': review, 'phase': state['phase'],
+                'next': 'Review the exact channel, files, disclosures, metadata and schedule with the user before publish_publication. Preparing this plan uploads no media.'}
+
+    def review(self, plan):
+        def public_file(value):
+            return {key: value[key] for key in ('name', 'size', 'sha256', 'mime')} if value else None
+        return {'channel_id': plan['channel_id'], 'channel_title': plan['channel_title'], 'publication_id': plan['publication_id'],
+                'metadata': plan['metadata'], 'final_status': plan['final_status'], 'notify_subscribers': plan['notify_subscribers'],
+                'video': public_file(plan['video']), 'thumbnail': public_file(plan['thumbnail']),
+                'captions': [dict(t, file=public_file(t['file'])) for t in plan['captions']], 'playlists': plan['playlists']}
+
+    def status(self, channel_id, plan_id):
+        plan_path, state_path = self.paths(plan_id)
+        plan, state = self.read(plan_path), self.read(state_path)
+        require(plan['channel_id'] == channel_id, 'Publication belongs to a different channel.')
+        return {'plan_id': plan_id, 'channel_id': channel_id, 'channel_title': plan['channel_title'],
+                'phase': state['phase'], 'video_id': state.get('video_id'),
+                'video_url': 'https://www.youtube.com/watch?v=' + state['video_id'] if state.get('video_id') else None,
+                'uploaded_bytes': state.get('offset', 0), 'total_bytes': plan['video']['size'],
+                'caption_ids': state.get('caption_ids', []), 'playlist_ids': state.get('playlist_ids', []),
+                'intended_status': plan['final_status'], 'receipt': state.get('receipt')}
+
+    def update_paths(self, plan_id):
+        self.paths(plan_id)
+        return self.private / ('updateplan-' + plan_id + '.json'), self.private / ('updatestate-' + plan_id + '.json')
+
+    def update_video(self, channel_id, video_id, token):
+        require(isinstance(video_id, str) and VIDEO_ID.fullmatch(video_id), 'Invalid video ID.')
+        rows = self.youtube.google.publication('video_status', token, {'video_id': video_id}).get('items', [])
+        require(len(rows) == 1 and rows[0].get('id') == video_id and rows[0].get('snippet', {}).get('channelId') == channel_id,
+                'The video is unavailable or does not belong to the selected channel.')
+        return rows[0]
+
+    def video_captions(self, channel_id, video_id):
+        token = self.youtube.access_token(channel_id)
+        self.update_video(channel_id, video_id, token)
+        rows = self.youtube.google.publication('caption_status', token, {'video_id': video_id}).get('items', [])
+        require(all(row.get('snippet', {}).get('videoId') == video_id for row in rows), 'Caption ownership could not be verified.')
+        return {'channel_id': channel_id, 'video_id': video_id, 'captions': rows}
+
+    def asset_paths(self, plan_id):
+        self.paths(plan_id)
+        return self.private / ('assetplan-' + plan_id + '.json'), self.private / ('assetstate-' + plan_id + '.json')
+
+    def caption_track(self, token, video_id, caption_id):
+        rows = self.youtube.google.publication('caption_status', token, {'video_id': video_id}).get('items', [])
+        matches = [row for row in rows if row.get('id') == caption_id and row.get('snippet', {}).get('videoId') == video_id]
+        require(len(matches) == 1, 'The exact caption track does not belong to the selected video.')
+        require(matches[0]['snippet'].get('trackKind') == 'standard', 'Only existing standard caption tracks can be replaced.')
+        return matches[0]
+
+    def prepare_asset_update(self, channel_id, video_id, thumbnail_file=None, caption_id=None, caption_file=None):
+        require((thumbnail_file is not None and caption_id is None and caption_file is None) or
+                (thumbnail_file is None and caption_id is not None and caption_file is not None),
+                'Prepare exactly one thumbnail replacement or one existing caption track replacement.')
+        kind = 'thumbnail' if thumbnail_file is not None else 'caption'
+        value = asset(self.uploads, thumbnail_file if kind == 'thumbnail' else caption_file, kind=kind)
+        identity = self.youtube.channel(channel_id)
+        token = self.youtube.access_token(channel_id)
+        video = self.update_video(channel_id, video_id, token)
+        review = {'channel_id': channel_id, 'channel_title': identity['title'], 'video_id': video_id,
+                  'video_url': 'https://www.youtube.com/watch?v=' + video_id, 'kind': kind,
+                  'file': {key: value[key] for key in ('name', 'size', 'sha256', 'mime')},
+                  'preserved_video': update_snapshot(video)}
+        if kind == 'caption':
+            require(isinstance(caption_id, str) and CAPTION_ID.fullmatch(caption_id), 'Invalid caption track ID.')
+            track = self.caption_track(token, video_id, caption_id)
+            require(track['snippet'].get('status') == 'serving', 'Wait until the existing caption track is serving before preparing its replacement.')
+            content = read_asset_bytes(self.uploads, value).decode('utf-8-sig')
+            before = self.youtube.google.publication('caption_download', token, {'caption_id': caption_id})['caption_text']
+            review.update(caption_id=caption_id, preserved_caption=caption_snapshot(track),
+                          before_cues_sha256=caption_digest(before), after_cues_sha256=caption_digest(content),
+                          verification='Downloaded cue text and millisecond timings; presentation styling is not compared.')
+            source = {'caption_etag': track.get('etag')}
+        else:
+            review['verification'] = 'YouTube API acceptance only; image pixels and CDN propagation cannot be verified by this API.'
+            source = {'thumbnails': video.get('snippet', {}).get('thumbnails', {})}
+        confirmation = hashlib.sha256(json.dumps(review, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        plan_id = hashlib.sha256(('video-assets\n' + confirmation).encode()).hexdigest()
+        plan_path, state_path = self.asset_paths(plan_id)
+        if state_path.exists() and self.read(state_path)['phase'] == 'complete':
+            plan_id = hashlib.sha256((plan_id + os.urandom(16).hex()).encode()).hexdigest()
+            plan_path, state_path = self.asset_paths(plan_id)
+        with self.locked(plan_id):
+            if not state_path.exists() or self.read(state_path)['phase'] == 'prepared':
+                self.write(plan_path, {'review': review, 'file': value, 'source': source, 'confirmation_hash': confirmation})
+                self.write(state_path, {'phase': 'prepared'})
+        return {'plan_id': plan_id, 'confirmation_hash': confirmation, 'review': review,
+                'phase': self.read(state_path)['phase'],
+                'next': 'Obtain approval for this exact file, target and Google destination before apply_video_asset_update.'}
+
+    def apply_asset_update(self, channel_id, plan_id, confirmation_hash):
+        plan_path, state_path = self.asset_paths(plan_id)
+        with self.locked(plan_id):
+            plan, state = self.read(plan_path), self.read(state_path)
+            review = plan['review']
+            require(review['channel_id'] == channel_id and plan['confirmation_hash'] == confirmation_hash,
+                    'The channel or reviewed asset confirmation does not match.')
+            if state['phase'] == 'complete':
+                return {'plan_id': plan_id, 'phase': 'complete', 'receipt': state['receipt']}
+            require(state['phase'] in ('prepared', 'attempted', 'accepted'), 'Invalid asset update state.')
+            record = self.read(self.private / (channel_id + '.json'))
+            require(PUBLISH_SCOPE in record.get('scopes', []), 'Asset updates require Publish & Manage consent.')
+            token = self.youtube.access_token(channel_id)
+            mine = self.youtube.google.request('GET', 'www.googleapis.com', '/youtube/v3/channels',
+                query={'part': 'id,snippet', 'mine': 'true'}, token=token).get('items', [])
+            require(len(mine) == 1 and mine[0]['id'] == channel_id, 'The access token does not belong to the selected channel.')
+            video = self.update_video(channel_id, review['video_id'], token)
+            require(same_update_snapshot(update_snapshot(video), review['preserved_video']),
+                    'Video metadata or settings changed after preview. No further asset write was attempted.')
+            kind = review['kind']
+            if state['phase'] == 'prepared':
+                asset(self.uploads, plan['file']['name'], kind=kind, expected=plan['file'])
+                if kind == 'thumbnail':
+                    require(video.get('processingDetails', {}).get('processingStatus') == 'succeeded', 'Wait for video processing before changing its thumbnail.')
+                    require(video.get('snippet', {}).get('thumbnails', {}) == plan['source']['thumbnails'], 'Thumbnail metadata changed after preview.')
+                    operation, arguments = 'thumbnail', {'video_id': review['video_id'], 'file': plan['file']}
+                else:
+                    track = self.caption_track(token, review['video_id'], review['caption_id'])
+                    require(track.get('etag') == plan['source']['caption_etag'] and caption_snapshot(track) == review['preserved_caption'],
+                            'The caption track changed after preview. Prepare and approve a fresh replacement.')
+                    actual = self.youtube.google.publication('caption_download', token, {'caption_id': review['caption_id']})['caption_text']
+                    require(caption_digest(actual) == review['before_cues_sha256'], 'Caption contents changed after preview.')
+                    operation, arguments = 'caption_update', {'caption_id': review['caption_id'], 'file': plan['file'], 'etag': track.get('etag')}
+                validate_request(operation, token, arguments)
+                state['phase'] = 'attempted'
+                self.write(state_path, state)
+                result = self.youtube.google.publication(operation, token, arguments)
+                if kind == 'thumbnail':
+                    require(isinstance(result.get('items'), list) and bool(result['items']), 'YouTube did not acknowledge the thumbnail. Inspect before retrying; it will not be resent.')
+                else:
+                    require(result.get('id') == review['caption_id'], 'YouTube returned a different caption track. Inspect before continuing.')
+                state['phase'] = 'accepted'
+                self.write(state_path, state)
+            if kind == 'thumbnail' and state['phase'] == 'attempted':
+                return {'plan_id': plan_id, 'phase': 'uncertain', 'next': 'The thumbnail write result is unknown. Inspect in YouTube Studio. This plan will never resend it.'}
+            if kind == 'caption':
+                track = self.caption_track(token, review['video_id'], review['caption_id'])
+                require(caption_snapshot(track) == review['preserved_caption'], 'Caption track settings differ from the approved plan.')
+                status = track.get('snippet', {}).get('status')
+                require(status != 'failed', 'YouTube caption processing failed. This plan will not resend the file.')
+                if status != 'serving':
+                    return {'plan_id': plan_id, 'phase': 'verifying', 'next': 'Retry this same plan for read-only caption verification.'}
+                actual = self.youtube.google.publication('caption_download', token, {'caption_id': review['caption_id']})['caption_text']
+                if caption_digest(actual) != review['after_cues_sha256']:
+                    require(caption_digest(actual) == review['before_cues_sha256'], 'Caption readback differs from both approved versions. Inspect before continuing.')
+                    return {'plan_id': plan_id, 'phase': 'verifying', 'next': 'Caption readback is pending. Retry this same plan; it will not repeat a write.'}
+            video = self.update_video(channel_id, review['video_id'], token)
+            require(same_update_snapshot(update_snapshot(video), review['preserved_video']), 'Video metadata or visibility changed during asset verification.')
+            receipt = {'channel_id': channel_id, 'video_id': review['video_id'], 'kind': kind,
+                       'uploaded_sha256': review['file']['sha256'], 'verified_status': video['status']['privacyStatus'],
+                       'verification': review['verification'], 'verified_on': datetime.now(timezone.utc).isoformat()}
+            if kind == 'caption':
+                receipt.update(caption_id=review['caption_id'], cues_sha256=review['after_cues_sha256'])
+            self.write(state_path, {'phase': 'complete', 'receipt': receipt})
+            return {'plan_id': plan_id, 'phase': 'complete', 'receipt': receipt}
+
+    def prepare_update(self, channel_id, video_id, title=None, description=None):
+        require(title is not None or description is not None, 'Supply a title, a description, or both.')
+        if title is not None:
+            text(title, 100, 'title', required=True)
+            require(not any(c in title for c in '<>'), 'Titles cannot contain angle brackets.')
+        if description is not None:
+            text(description, 5000, 'description', byte_limit=True)
+        identity = self.youtube.channel(channel_id)
+        video = self.update_video(channel_id, video_id, self.youtube.access_token(channel_id))
+        before = update_snapshot(video)
+        after = {'snippet': dict(before['snippet']), 'status': dict(before['status'])}
+        after['snippet'].update({key: value for key, value in (('title', title), ('description', description)) if value is not None})
+        review = {'channel_id': channel_id, 'channel_title': identity['title'], 'video_id': video_id,
+                  'video_url': 'https://www.youtube.com/watch?v=' + video_id, 'before': before, 'after': after,
+                  'changed_fields': [key for key in ('title', 'description') if before['snippet'][key] != after['snippet'][key]]}
+        confirmation = hashlib.sha256(json.dumps(review, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        plan_id = hashlib.sha256(('video-update\n' + confirmation).encode()).hexdigest()
+        plan_path, state_path = self.update_paths(plan_id)
+        with self.locked(plan_id):
+            if state_path.exists() and self.read(state_path)['phase'] == 'complete':
+                plan_id = hashlib.sha256((plan_id + os.urandom(16).hex()).encode()).hexdigest()
+                plan_path, state_path = self.update_paths(plan_id)
+            if not state_path.exists():
+                self.write(plan_path, {'review': review, 'confirmation_hash': confirmation})
+                self.write(state_path, {'phase': 'prepared'})
+        return {'plan_id': plan_id, 'confirmation_hash': confirmation, 'review': review,
+                'phase': self.read(state_path)['phase'],
+                'next': 'Review the exact before/after title and description and obtain approval before apply_video_update. Preparing writes no video metadata.'}
+
+    def apply_update(self, channel_id, plan_id, confirmation_hash):
+        plan_path, state_path = self.update_paths(plan_id)
+        with self.locked(plan_id):
+            plan, state = self.read(plan_path), self.read(state_path)
+            review = plan['review']
+            require(review['channel_id'] == channel_id and plan['confirmation_hash'] == confirmation_hash,
+                    'The channel or reviewed update confirmation does not match.')
+            if state['phase'] == 'complete':
+                return {'plan_id': plan_id, 'phase': 'complete', 'receipt': state['receipt']}
+            require(state['phase'] in ('prepared', 'attempted'), 'Invalid update state; inspect before continuing.')
+            record = self.read(self.private / (channel_id + '.json'))
+            require(PUBLISH_SCOPE in record.get('scopes', []), 'Updating videos requires Publish & Manage consent.')
+            token = self.youtube.access_token(channel_id)
+            mine = self.youtube.google.request('GET', 'www.googleapis.com', '/youtube/v3/channels',
+                query={'part': 'id,snippet', 'mine': 'true'}, token=token).get('items', [])
+            require(len(mine) == 1 and mine[0]['id'] == channel_id, 'The access token does not belong to the selected channel.')
+            video = self.update_video(channel_id, review['video_id'], token)
+            current = update_snapshot(video)
+            if state['phase'] == 'prepared' and not same_update_snapshot(current, review['after']):
+                require(same_update_snapshot(current, review['before']),
+                        'Video metadata or settings changed after preview. Prepare and approve a new update; nothing was overwritten.')
+                etag = video.get('etag')
+                validate_request('update_snippet', token, {'video_id': review['video_id'], 'snippet': review['after']['snippet'], 'etag': etag})
+                state['phase'] = 'attempted'
+                self.write(state_path, state)
+                self.youtube.google.publication('update_snippet', token,
+                    {'video_id': review['video_id'], 'snippet': review['after']['snippet'], 'etag': etag})
+                current = update_snapshot(self.update_video(channel_id, review['video_id'], token))
+            if state['phase'] == 'attempted':
+                for _ in range(4):
+                    if same_update_snapshot(current, review['after'], allow_audio_default=True):
+                        break
+                    time.sleep(0.5)
+                    current = update_snapshot(self.update_video(channel_id, review['video_id'], token))
+                if same_update_snapshot(current, review['before'], allow_audio_default=True) and not same_update_snapshot(current, review['after'], allow_audio_default=True):
+                    return {'plan_id': plan_id, 'phase': 'verifying',
+                            'next': 'YouTube readback is pending. Retry this same plan to read again; no additional write will be attempted.'}
+            require(same_update_snapshot(current, review['after'], allow_audio_default=state['phase'] == 'attempted'), 'Video update readback differs from the approved plan. Inspect before retrying.')
+            receipt = {'channel_id': channel_id, 'video_id': review['video_id'], 'video_url': review['video_url'],
+                       'title': current['snippet']['title'], 'description': current['snippet']['description'],
+                       'verified_status': current['status'].get('privacyStatus'),
+                       'verified_on': datetime.now(timezone.utc).isoformat(),
+                       'server_added_fields': {key: current['snippet'][key] for key in ('defaultAudioLanguage',)
+                                               if key not in review['after']['snippet'] and key in current['snippet']}}
+            self.write(state_path, {'phase': 'complete', 'receipt': receipt})
+            return {'plan_id': plan_id, 'phase': 'complete', 'receipt': receipt}
+
+    def advance(self, channel_id, plan_id, confirmation_hash):
+        plan_path, state_path = self.paths(plan_id)
+        with self.locked(plan_id):
+            plan, state = self.read(plan_path), self.read(state_path)
+            require(plan['channel_id'] == channel_id and confirmation_hash == plan['confirmation_hash'], 'The channel or reviewed publication confirmation does not match.')
+            if state['phase'] == 'complete':
+                return self.status(channel_id, plan_id)
+            for value, kind in [(plan['video'], 'video'), (plan['thumbnail'], 'thumbnail'), *[(t['file'], 'caption') for t in plan['captions']]]:
+                if value:
+                    asset(self.uploads, value['name'], kind=kind, expected=value, full_hash=False)
+            token = self.youtube.access_token(channel_id)
+            record = self.read(self.private / (channel_id + '.json'))
+            require(PUBLISH_SCOPE in record.get('scopes', []), 'This channel has read-only consent. Authorize it once with --publishing before media transfer.')
+            mine = self.youtube.google.request('GET', 'www.googleapis.com', '/youtube/v3/channels', query={'part': 'id,snippet', 'mine': 'true'}, token=token).get('items', [])
+            require(len(mine) == 1 and mine[0]['id'] == channel_id, 'The access token does not belong to the explicitly selected channel.')
+
+            def remote(operation, **arguments):
+                return self.youtube.google.publication(operation, token, arguments)
+
+            def save():
+                self.write(state_path, state)
+
+            video = None
+            if state.get('video_id'):
+                response = remote('video_status', video_id=state['video_id'])
+                items = response.get('items', [])
+                require(len(items) == 1 and items[0].get('snippet', {}).get('channelId') == channel_id, 'The uploaded video could not be verified on the selected channel.')
+                video = items[0]
+                require(video.get('status', {}).get('privacyStatus') == 'private' or state['phase'] == 'finalize' and state.get('finalize_attempted'), 'Video visibility changed outside this job. Review it before continuing; no publication write was attempted.')
+            phase = state['phase']
+            if phase == 'prepared':
+                asset(self.uploads, plan['video']['name'], kind='video', expected=plan['video'])
+                result = remote('upload_start', metadata=plan['metadata'], file=plan['video'], notify_subscribers=plan['notify_subscribers'])
+                state.update(phase='uploading', session=result['session'], offset=0)
+            elif phase == 'uploading':
+                result = remote('upload_status', session=state['session'], total=plan['video']['size'])
+                if result.get('video_id'):
+                    state.update(phase='processing', video_id=result['video_id'], offset=plan['video']['size'])
+                else:
+                    offset = result['offset']
+                    require(0 <= offset < plan['video']['size'], 'Google returned an invalid resumable upload offset.')
+                    result = remote('upload_chunk', session=state['session'], file=plan['video'], offset=offset)
+                    state['offset'] = result.get('offset', plan['video']['size'])
+                    if result.get('video_id'):
+                        state.update(phase='processing', video_id=result['video_id'])
+            elif phase == 'processing':
+                processing = video.get('processingDetails', {}).get('processingStatus')
+                require(processing not in ('failed', 'terminated'), 'YouTube video processing failed. The publication remains private.')
+                if processing == 'succeeded':
+                    state['phase'] = 'thumbnail'
+            elif phase == 'thumbnail':
+                if plan['thumbnail']:
+                    remote('thumbnail', video_id=state['video_id'], file=plan['thumbnail'])
+                state.update(phase='captions', caption_index=0, caption_ids=[])
+            elif phase == 'captions':
+                index = state['caption_index']
+                if index >= len(plan['captions']):
+                    state.update(phase='playlists', playlist_index=0, playlist_ids=[])
+                else:
+                    track = plan['captions'][index]
+                    if state.get('caption_attempted') == index:
+                        rows = remote('caption_status', video_id=state['video_id']).get('items', [])
+                        matches = [r for r in rows if r.get('snippet', {}).get('language') == track['language'] and r.get('snippet', {}).get('name', '') == track['name']]
+                        require(len(matches) <= 1, 'Caption result is ambiguous. Inspect the video in YouTube Studio; no duplicate track will be uploaded.')
+                        if matches:
+                            current = matches[0]
+                            require(current['snippet'].get('status') != 'failed', 'YouTube caption processing failed. The video remains private.')
+                            if current['snippet'].get('status') == 'serving' or track['is_draft']:
+                                state['caption_ids'].append(current['id'])
+                                state['caption_index'] += 1
+                                state.pop('caption_attempted', None)
+                    else:
+                        state['caption_attempted'] = index
+                        save()
+                        remote('caption', video_id=state['video_id'], **track)
+            elif phase == 'playlists':
+                index = state['playlist_index']
+                if index >= len(plan['playlists']):
+                    state['phase'] = 'finalize'
+                else:
+                    playlist_id = plan['playlists'][index]
+                    playlist = remote('playlist_status', playlist_id=playlist_id).get('items', [])
+                    require(len(playlist) == 1 and playlist[0].get('snippet', {}).get('channelId') == channel_id, 'The playlist does not belong to the selected channel.')
+                    existing = remote('playlist_contains', playlist_id=playlist_id, video_id=state['video_id']).get('items', [])
+                    if existing:
+                        state['playlist_ids'].append(playlist_id)
+                        state['playlist_index'] += 1
+                        state.pop('playlist_attempted', None)
+                    elif state.get('playlist_attempted') != index:
+                        state['playlist_attempted'] = index
+                        save()
+                        remote('playlist_add', playlist_id=playlist_id, video_id=state['video_id'])
+            elif phase == 'finalize':
+                if plan['thumbnail']:
+                    require(video.get('contentDetails', {}).get('hasCustomThumbnail') is True, 'The custom cover is not confirmed by YouTube yet. The video remains private; check eligibility or retry its status later.')
+                intended = plan['final_status']
+                actual = video.get('status', {})
+                for key, expected in plan['metadata']['snippet'].items():
+                    actual_value = video.get('snippet', {}).get(key, [] if key == 'tags' else '')
+                    if key == 'tags':
+                        require(isinstance(actual_value, list) and all(isinstance(tag, str) for tag in actual_value), 'YouTube returned invalid tags. The video remains private.')
+                        actual_value, expected = sorted(actual_value), sorted(expected)
+                    require(actual_value == expected, 'YouTube metadata differs from the approved plan (' + key + '). Review it before release.')
+                for part in ('paidProductPlacementDetails', 'localizations', 'recordingDetails'):
+                    if part in plan['metadata']:
+                        require(video.get(part) == plan['metadata'][part], 'YouTube metadata differs from the approved plan. Review it before release.')
+                settings_match = all(actual.get(k, False if type(v) is bool else None) == v for k, v in intended.items() if k not in ('privacyStatus', 'publishAt'))
+                released_schedule = ('publishAt' in intended and datetime.fromisoformat(intended['publishAt'].replace('Z', '+00:00')) <= datetime.now(timezone.utc) and actual.get('privacyStatus') == 'public')
+                matched = settings_match and (released_schedule or actual.get('privacyStatus') == intended['privacyStatus'] and ('publishAt' not in intended or actual.get('publishAt') and timestamp(actual['publishAt']) == intended['publishAt']))
+                if state.get('finalize_attempted') and matched:
+                    state.update(phase='complete', receipt={'verified_status': actual.get('privacyStatus'), 'publish_at': actual.get('publishAt')})
+                else:
+                    validate_status(intended)
+                    state['finalize_attempted'] = True
+                    save()
+                    remote('finalize', video_id=state['video_id'], status=intended)
+            else:
+                raise PublicationError('Unknown publication phase; no write was attempted.')
+            save()
+        return self.status(channel_id, plan_id)
+
+
+def validate_request(operation, token, args):
+    fields = {'upload_start': {'metadata', 'file', 'notify_subscribers'}, 'upload_status': {'session', 'total'},
+              'upload_chunk': {'session', 'file', 'offset'}, 'video_status': {'video_id'},
+              'thumbnail': {'video_id', 'file'}, 'caption': {'video_id', 'file', 'language', 'name', 'is_draft'},
+              'caption_status': {'video_id'}, 'finalize': {'video_id', 'status'},
+              'playlist_status': {'playlist_id'}, 'playlist_contains': {'playlist_id', 'video_id'},
+              'playlist_add': {'playlist_id', 'video_id'}, 'update_snippet': {'video_id', 'snippet', 'etag'},
+              'caption_update': {'caption_id', 'file', 'etag'}, 'caption_download': {'caption_id'}}
+    require(isinstance(operation, str) and operation in fields and isinstance(args, dict) and set(args) == fields[operation], 'Unapproved publication operation or fields.')
+    require(isinstance(token, str) and 1 <= len(token) <= 8192 and '\r' not in token and '\n' not in token, 'Invalid publication bearer token.')
+    if 'video_id' in args:
+        require(isinstance(args['video_id'], str) and VIDEO_ID.fullmatch(args['video_id']), 'Invalid publication video ID.')
+    if 'playlist_id' in args:
+        require(isinstance(args['playlist_id'], str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', args['playlist_id']), 'Invalid publication playlist ID.')
+    if 'caption_id' in args:
+        require(isinstance(args['caption_id'], str) and CAPTION_ID.fullmatch(args['caption_id']), 'Invalid caption track ID.')
+    if operation == 'upload_start':
+        validate_metadata(args['metadata'])
+        require(type(args['notify_subscribers']) is bool, 'Invalid notification setting.')
+    if operation == 'finalize':
+        validate_status(args['status'])
+    if operation == 'update_snippet':
+        validate_metadata({'snippet': args['snippet'], 'status': {'privacyStatus': 'private'}})
+    if 'etag' in args:
+        require(isinstance(args['etag'], str) and re.fullmatch(r'(?:[A-Za-z0-9_+/=-]{1,250}|"[A-Za-z0-9_+/=-]{1,250}")', args['etag']), 'A valid current video ETag is required.')
+    if 'file' in args:
+        value = args['file']
+        require(isinstance(value, dict) and set(value) == {'name', 'size', 'sha256', 'mtime_ns', 'inode', 'mime'}, 'Invalid staged file descriptor.')
+        require(isinstance(value['name'], str) and ASSET_NAME.fullmatch(value['name']) and '..' not in value['name'] and not value['name'].startswith('.'), 'Invalid staged asset filename.')
+        require(all(type(value[k]) is int and value[k] >= 0 for k in ('size', 'mtime_ns', 'inode')) and value['size'] > 0, 'Invalid staged asset size or identity.')
+        require(isinstance(value['sha256'], str) and re.fullmatch(r'[a-f0-9]{64}', value['sha256']), 'Invalid staged asset hash.')
+        require(value['mime'] in ('application/octet-stream', 'image/png', 'image/jpeg'), 'Invalid staged asset content type.')
+    if operation == 'caption':
+        require(isinstance(args['language'], str) and LANGUAGE.fullmatch(args['language']) and type(args['is_draft']) is bool, 'Invalid caption language or visibility.')
+        text(args['name'], 150, 'caption name')
+    if operation == 'upload_status':
+        require(type(args['total']) is int and 0 < args['total'] <= 256 * 1024**3, 'Invalid resumable upload size.')
+    if operation == 'upload_chunk':
+        require(type(args['offset']) is int and 0 <= args['offset'] < args['file']['size'] and args['offset'] % (256 * 1024) == 0, 'Invalid resumable upload offset.')
+    if 'session' in args:
+        session_target(args['session'])
+
+
+def session_target(session):
+    require(isinstance(session, str) and len(session) <= 8192, 'Invalid upload session.')
+    parsed = urlsplit(session)
+    query = parse_qs(parsed.query)
+    require(parsed.scheme == 'https' and parsed.hostname == 'www.googleapis.com' and parsed.port in (None, 443) and not parsed.username and not parsed.password and not parsed.fragment, 'Unapproved resumable upload destination.')
+    require(parsed.path in ('/upload/youtube/v3/videos', '/resumable/upload/youtube/v3/videos') and set(query) <= {'upload_id', 'uploadType', 'part', 'notifySubscribers'}, 'Unapproved resumable upload path or parameters.')
+    require('upload_id' in query and all(len(v) == 1 for v in query.values()) and re.fullmatch(r'[A-Za-z0-9_.~-]{1,4096}', query['upload_id'][0]), 'Invalid resumable upload identifier.')
+    require(query.get('uploadType', ['resumable']) == ['resumable'], 'Invalid resumable upload type.')
+    if 'part' in query:
+        require(set(query['part'][0].split(',')) <= {'snippet', 'status', 'paidProductPlacementDetails', 'localizations', 'recordingDetails'}, 'Unapproved resumable upload metadata part.')
+    require('notifySubscribers' not in query or query['notifySubscribers'][0] in ('true', 'false'), 'Invalid resumable notification field.')
+    return parsed.path + '?' + parsed.query
+
+
+def read_asset_bytes(uploads, expected, *, offset=0, length=None):
+    fd = os.open(uploads / expected['name'], os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as handle:
+        info = os.fstat(handle.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077, 'Unsafe staged asset file.')
+        require((info.st_size, info.st_mtime_ns, info.st_ino) == (expected['size'], expected['mtime_ns'], expected['inode']), 'Asset changed before its transfer.')
+        handle.seek(offset)
+        data = handle.read(length) if length is not None else handle.read()
+        require((info.st_size, info.st_mtime_ns) == (os.fstat(handle.fileno()).st_size, os.fstat(handle.fileno()).st_mtime_ns), 'Asset changed during its transfer.')
+    if offset == 0 and len(data) == expected['size']:
+        require(hashlib.sha256(data).hexdigest() == expected['sha256'], 'Asset content changed before transfer.')
+    return data
+
+
+def handle_request(operation, token, args, uploads, connection):
+    """Broker-only transport. No redirects, generic endpoints, credential-file reads, or subprocesses."""
+    validate_request(operation, token, args)
+
+    def request(method, path, *, query=None, data=None, headers=None, resumable=False):
+        target = path + ('?' + urlencode(query) if query else '')
+        request_headers = {'Authorization': 'Bearer ' + token, 'Accept': 'application/json', **(headers or {})}
+        if isinstance(data, dict):
+            data = json.dumps(data).encode()
+            request_headers['Content-Type'] = 'application/json; charset=UTF-8'
+        conn = connection()
+        try:
+            conn.request(method, target, body=data, headers=request_headers)
+            response = conn.getresponse()
+            body = response.read(8 * 1024 * 1024 + 1)
+            require(len(body) <= 8 * 1024 * 1024, 'Publication response exceeded the local size limit.')
+            if resumable and response.status == 308:
+                received = response.getheader('Range')
+                require(received is None or re.fullmatch(r'bytes=0-\d+', received), 'Invalid Google upload range.')
+                return {'offset': int(received.split('-')[1]) + 1 if received else 0}
+            require(response.status in (200, 201), 'Google publication request returned HTTP ' + str(response.status) + '. No provider payload was logged.')
+            if operation == 'upload_start':
+                location = response.getheader('Location')
+                session_target(location)
+                return {'session': location}
+            if operation == 'caption_download':
+                return {'caption_text': body.decode('utf-8-sig')}
+            result = json.loads(body) if body else {}
+            if resumable:
+                require(isinstance(result.get('id'), str) and VIDEO_ID.fullmatch(result['id']), 'Google did not return a completed video ID.')
+                return {'video_id': result['id']}
+            return result
+        finally:
+            conn.close()
+
+    if operation == 'upload_start':
+        value = asset(uploads, args['file']['name'], kind='video', expected=args['file'])
+        return request('POST', '/upload/youtube/v3/videos', query={'uploadType': 'resumable', 'part': ','.join(args['metadata']), 'notifySubscribers': str(args['notify_subscribers']).lower()},
+                       data=args['metadata'], headers={'X-Upload-Content-Length': str(value['size']), 'X-Upload-Content-Type': value['mime']})
+    if operation == 'upload_status':
+        return request('PUT', session_target(args['session']), data=b'', headers={'Content-Range': 'bytes */' + str(args['total']), 'Content-Length': '0'}, resumable=True)
+    if operation == 'upload_chunk':
+        value = asset(uploads, args['file']['name'], kind='video', expected=args['file'], full_hash=False)
+        chunk = read_asset_bytes(uploads, value, offset=args['offset'], length=min(CHUNK_BYTES, value['size'] - args['offset']))
+        require(bool(chunk), 'The upload chunk is empty.')
+        return request('PUT', session_target(args['session']), data=chunk, headers={'Content-Type': value['mime'], 'Content-Range': 'bytes %s-%s/%s' % (args['offset'], args['offset'] + len(chunk) - 1, value['size'])}, resumable=True)
+    if operation == 'thumbnail':
+        value = asset(uploads, args['file']['name'], kind='thumbnail', expected=args['file'])
+        data = read_asset_bytes(uploads, value)
+        return request('POST', '/upload/youtube/v3/thumbnails/set', query={'videoId': args['video_id'], 'uploadType': 'media'}, data=data, headers={'Content-Type': value['mime']})
+    if operation == 'caption':
+        value = asset(uploads, args['file']['name'], kind='caption', expected=args['file'])
+        boundary = 'youtube_mcp_' + value['sha256']
+        metadata = {'snippet': {'videoId': args['video_id'], 'language': args['language'], 'name': args['name'], 'isDraft': args['is_draft']}}
+        data = ('--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + json.dumps(metadata) + '\r\n--' + boundary + '\r\nContent-Type: application/octet-stream\r\n\r\n').encode() + read_asset_bytes(uploads, value) + ('\r\n--' + boundary + '--\r\n').encode()
+        return request('POST', '/upload/youtube/v3/captions', query={'part': 'snippet', 'uploadType': 'multipart'}, data=data, headers={'Content-Type': 'multipart/related; boundary=' + boundary})
+    if operation == 'caption_update':
+        value = asset(uploads, args['file']['name'], kind='caption', expected=args['file'])
+        boundary = 'youtube_mcp_' + value['sha256']
+        data = ('--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + json.dumps({'id': args['caption_id']}) + '\r\n--' + boundary + '\r\nContent-Type: application/octet-stream\r\n\r\n').encode() + read_asset_bytes(uploads, value) + ('\r\n--' + boundary + '--\r\n').encode()
+        etag = args['etag'] if args['etag'].startswith('"') else '"' + args['etag'] + '"'
+        return request('PUT', '/upload/youtube/v3/captions', query={'part': 'id', 'uploadType': 'multipart'}, data=data,
+                       headers={'Content-Type': 'multipart/related; boundary=' + boundary, 'If-Match': etag})
+    if operation == 'caption_download':
+        return request('GET', '/youtube/v3/captions/' + args['caption_id'], query={'tfmt': 'vtt'})
+    if operation == 'video_status':
+        return request('GET', '/youtube/v3/videos', query={'part': 'id,snippet,status,processingDetails,contentDetails,paidProductPlacementDetails,localizations,recordingDetails', 'id': args['video_id']})
+    if operation == 'caption_status':
+        return request('GET', '/youtube/v3/captions', query={'part': 'snippet', 'videoId': args['video_id']})
+    if operation == 'finalize':
+        return request('PUT', '/youtube/v3/videos', query={'part': 'status'}, data={'id': args['video_id'], 'status': args['status']})
+    if operation == 'update_snippet':
+        etag = args['etag']
+        if not etag.startswith('"'):
+            etag = '"' + etag + '"'
+        return request('PUT', '/youtube/v3/videos', query={'part': 'snippet'},
+            data={'id': args['video_id'], 'snippet': args['snippet']}, headers={'If-Match': etag})
+    if operation == 'playlist_status':
+        return request('GET', '/youtube/v3/playlists', query={'part': 'snippet', 'id': args['playlist_id']})
+    if operation == 'playlist_contains':
+        return request('GET', '/youtube/v3/playlistItems', query={'part': 'contentDetails', 'playlistId': args['playlist_id'], 'videoId': args['video_id'], 'maxResults': 1})
+    if operation == 'playlist_add':
+        return request('POST', '/youtube/v3/playlistItems', query={'part': 'snippet'}, data={'snippet': {'playlistId': args['playlist_id'], 'resourceId': {'kind': 'youtube#video', 'videoId': args['video_id']}}})
+    raise PublicationError('Unapproved publication operation.')

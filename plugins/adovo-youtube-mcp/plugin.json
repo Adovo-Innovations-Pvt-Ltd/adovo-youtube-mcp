@@ -1,0 +1,26 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "adovo-youtube-mcp",
+  "version": "1.4.0",
+  "description": "YouTube channel tools, publication and Google connection onboarding in one local package.",
+  "author": {"name": "Adovo", "url": "https://www.adovo.ai"},
+  "homepage": "https://www.adovo.ai/youtube-local-mcp",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "onboardingSkill": "./skills/youtube-connect/SKILL.md",
+      "interface": {
+        "displayName": "Adovo YouTube MCP",
+        "shortDescription": "Connect YouTube channels and manage publication",
+        "longDescription": "Thirteen local YouTube tools: channel reads, Analytics, publication, confirmed title/description and thumbnail/caption updates, and guided Google connection across accounts.",
+        "developerName": "Adovo",
+        "category": "Productivity",
+        "capabilities": ["Read", "Write"],
+        "websiteURL": "https://www.adovo.ai/youtube-local-mcp",
+        "privacyPolicyURL": "https://www.adovo.ai/youtube-local-mcp/privacy",
+        "termsOfServiceURL": "https://www.adovo.ai/terms-of-service",
+        "defaultPrompt": ["Show my connected YouTube channels", "Connect my YouTube account"]
+      }
+    }
+  }
+}

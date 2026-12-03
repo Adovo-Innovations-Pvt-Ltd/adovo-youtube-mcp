@@ -1,0 +1,20 @@
+{
+  "name": "adovo-youtube",
+  "interface": {
+    "displayName": "Adovo YouTube MCP"
+  },
+  "plugins": [
+    {
+      "name": "adovo-youtube-mcp",
+      "source": {
+        "source": "local",
+        "path": "./plugins/adovo-youtube-mcp"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
