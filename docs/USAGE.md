@@ -1,9 +1,13 @@
-# Upgrade and use v1.5.2
+# Upgrade and use v1.5.3
 
 Use macOS, an existing Python 3.11+ runtime, and a local MCP/plugin host. This
 package fetches no dependencies. See the [release notes](../CHANGELOG.md) for
 changes and the [README](../README.md#install-from-this-source-checkout) for
 fresh-install OAuth provisioning.
+
+v1.5.3 fixes the manual `install --allow-unconfigured` preparation step. It
+retains the v1.5.2 tools and metadata editor. Upgrade the plugin package to get
+the corrected setup helper; reconnecting channels is unnecessary for this fix.
 
 ## Upgrade an existing installation
 
@@ -45,7 +49,7 @@ code; adding another channel does not require a restart.
 
 After installing, ask: **“Check local setup and list my connected YouTube
 channels.”** Local connections use `list_connections` without contacting Google.
-Confirm the installed plugin manifest shows `1.5.2`; the new
+Confirm the installed plugin manifest shows `1.5.3`; the
 `prepare_video_update` schema includes `tags` and the fields below. Online checks
 require authorization for the selected channel and Google destination.
 
@@ -60,6 +64,14 @@ codex plugin marketplace add .
 Install Adovo YouTube MCP from that marketplace in the desktop Plugins Directory,
 or use `codex plugin add adovo-youtube-mcp@adovo-youtube` on a CLI supporting that
 command. Follow the [local provisioning steps](../README.md#install-from-this-source-checkout).
+Manual preparation before provisioning now works with:
+
+```sh
+python3 -I -B plugins/adovo-youtube-mcp/skills/youtube-connect/scripts/setup.py install --plugin-managed --allow-unconfigured
+```
+
+This creates the local runtime with zero connections and no sign-in. Save your
+own valid OAuth app configuration privately before requesting channel connection.
 The example client JSON is a placeholder, not working credentials. Installation
 does not start Google sign-in. Ask to connect a channel when ready, select View &
 Analytics or Publish & Manage, and confirm the exact returned channel. Each

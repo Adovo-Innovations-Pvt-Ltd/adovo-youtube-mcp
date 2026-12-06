@@ -3,7 +3,7 @@
 Manage connected YouTube channels from a local MCP host: read channel and video
 data, query Analytics, prepare private uploads, and apply reviewed video edits.
 
-Version **1.5.2** provides thirteen tools. The runtime uses Python's standard
+Version **1.5.3** provides thirteen tools. The runtime uses Python's standard
 library and requires **macOS with Python 3.11 or later**. It does not download
 dependencies or start Google sign-in during installation.
 
@@ -19,9 +19,13 @@ Publication and edits require an exact prepared plan and explicit approval for
 the selected channel, assets, metadata and Google destination. Connecting a
 channel does not authorize uploads. There is no delete tool.
 
-See the [v1.5.2 release notes](CHANGELOG.md#152--2026-12-06) and the
+See the [v1.5.3 release notes](CHANGELOG.md#153--2026-12-06) and the
 [upgrade and usage guide](docs/USAGE.md) for installation updates, examples,
 supported fields and verification limits.
+
+v1.5.3 fixes manual preparation with `install --allow-unconfigured` before an
+OAuth app has been provisioned. It also recognizes the exact reviewed v1.5.2
+runtime during upgrade and preserves local configuration, grants and saved work.
 
 ## Install from this source checkout
 
@@ -89,8 +93,8 @@ Run the fake-only checks with an existing Python 3.11+ runtime:
 python3 -I -B tools/verify.py
 ```
 
-The suite verifies the exported file manifests and runs **109 offline tests**
-(95 connector/publication/update tests and 14 installer tests).
+The suite verifies the exported file manifests and runs **111 offline tests**
+(95 connector/publication/update tests and 16 installer tests).
 Tests use fake files, identities, grants and provider responses; they do not
 exercise Google or start sign-in. Use your required offline execution wrapper
 when your environment has one.
@@ -106,7 +110,9 @@ hashed file, without pixel or CDN-propagation verification. An attempted update
 plan does not resend a write; uncertain results require inspection or read-only
 recovery of that same plan.
 
-The local feature build passed its offline suite. A synthetic private video also
+The v1.5.3 installer passed isolated fresh-install, repeated-install and migration
+checks using fake local configuration/grants. Real Google consent was not part
+of those checks. Earlier v1.5.2 testing on a synthetic private video also
 passed a metadata update-and-restore test for tags, category, both languages,
 embedding, extended statistics and a translation; visibility stayed private.
 Scheduling, visibility transitions and disclosure edits were tested offline.

@@ -21,6 +21,46 @@ spec.loader.exec_module(setup)
 
 
 class SetupTests(unittest.TestCase):
+    def test_exact_v152_upgrade_preserves_private_state_and_config(self):
+        for registered in (False, True):
+            with self.subTest(registered=registered), tempfile.TemporaryDirectory() as temporary:
+                home = Path(temporary)
+                config = home / '.codex/config.toml'
+                config.parent.mkdir(mode=0o700)
+                setup.write_new(config, b'model = "keep"\n[mcp_servers.other]\ncommand = "keep"\n')
+                root = Path(setup.install(home, '4' * 24, managed=True, allow_unconfigured=True)['connector'])
+                if registered:
+                    moved = home / 'existing/connector'
+                    moved.parent.mkdir()
+                    root.rename(moved)
+                    root = moved
+                    config.write_bytes(setup.edited_config(config.read_bytes(), root, Path(sys.executable)))
+                source = root / 'youtube_mcp.py'
+                current = source.read_bytes()
+                self.assertEqual(current.count(b'VERSION = "1.5.3"'), 1)
+                source.write_bytes(current.replace(b'VERSION = "1.5.3"', b'VERSION = "1.5.2"'))
+                (root / 'SHA256SUMS').write_text(''.join(
+                    setup.hashlib.sha256((root / name).read_bytes()).hexdigest() + '  ' + name + '\n'
+                    for name in sorted(setup.CORE)))
+                self.assertEqual(setup.hashes(root), setup.PREVIOUS_152)
+                fixtures = {
+                    root / '.private/client_secret.json': b'{"installed":{"client_id":"fake.apps.googleusercontent.com","client_secret":"FAKE_APP"}}',
+                    root / '.private' / ('UC' + 'a' * 22 + '.json'): b'{"refresh_token":"FAKE_KEEP"}',
+                    root / '.private/pending-test.json': b'{"phase":"prepared","fixture":true}',
+                    root / 'uploads/fixture.txt': b'FAKE_MEDIA_MARKER',
+                }
+                for path, data in fixtures.items():
+                    setup.write_new(path, data)
+                previous_config = config.read_bytes()
+                result = setup.install(home, '5' * 24, managed=True)
+                self.assertEqual(Path(result['connector']), root)
+                self.assertFalse(result['google_sign_in_started'])
+                self.assertEqual(setup.hashes(root), setup.hashes(setup.PAYLOAD))
+                self.assertEqual(config.read_bytes(), previous_config)
+                for path, data in fixtures.items():
+                    self.assertEqual(path.read_bytes(), data)
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
     def test_reviewed_previous_version_upgrade_preserves_grants(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
@@ -297,6 +337,25 @@ trust_level = "trusted"
             writes = next(line for line in profile.splitlines() if line.startswith("(allow file-write*"))
             self.assertNotIn(str(config), writes)
             self.assertIn('(allow file-read* (literal ' + json.dumps(str(config)) + '))', profile)
+
+
+    def test_manual_unconfigured_flag_reaches_contained_installer(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            for allow in (False, True):
+                argv = ["setup.py", "install", "--home", str(home), "--plugin-managed"]
+                if allow:
+                    argv.append("--allow-unconfigured")
+                with patch.object(sys, "argv", argv), \
+                     patch.object(setup.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run, \
+                     patch.object(setup.os, "execve", side_effect=AssertionError("No sign-in")):
+                    self.assertEqual(setup.main(), 0)
+                command = run.call_args.args[0]
+                self.assertEqual("--allow-unconfigured" in command, allow)
+                self.assertEqual(command[0], "/usr/bin/sandbox-exec")
+                self.assertIn("--worker", command)
+                self.assertIn("--plugin-managed", command)
+                self.assertIn(str(home), command)
 
 
 if __name__ == "__main__":

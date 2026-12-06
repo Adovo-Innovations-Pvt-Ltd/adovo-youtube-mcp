@@ -21,7 +21,7 @@ import tempfile
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-VERSION = "1.5.2"
+VERSION = "1.5.3"
 ROOT = Path(__file__).resolve().parent
 PRIVATE = ROOT / ".private"
 _publication_spec = importlib.util.spec_from_file_location("youtube_publication", ROOT / "youtube_publication.py")

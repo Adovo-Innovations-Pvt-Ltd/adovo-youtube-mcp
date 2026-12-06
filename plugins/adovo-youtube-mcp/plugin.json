@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "adovo-youtube-mcp",
-  "version": "1.5.2",
+  "version": "1.5.3",
   "description": "YouTube channel tools, publication and Google connection onboarding in one local package.",
   "author": {"name": "Adovo", "url": "https://www.adovo.ai"},
   "homepage": "https://www.adovo.ai/youtube-local-mcp",

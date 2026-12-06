@@ -18,6 +18,14 @@ SKILL = Path(__file__).resolve().parent.parent
 PAYLOAD = SKILL / "assets" / "connector"
 CORE = {"launch.py", "youtube_mcp.py", "google_broker.py", "youtube_publication.py", "test_youtube_mcp.py", "test_publication.py"}
 TOOLS = ["list_connections", "get_channel", "list_videos", "get_video_details", "get_analytics", "prepare_publication", "publish_publication", "get_publication_status", "prepare_video_update", "apply_video_update", "get_video_captions", "prepare_video_asset_update", "apply_video_asset_update"]
+PREVIOUS_152 = {
+    "google_broker.py": "03b4842e798889eea6936f2256dd10f369b65810a9a8a10312824d7ca5f48e54",
+    "launch.py": "e3a9a66a55c43219ec302bea2b12d45ec3b3fa6fba6b546783b6c42509537500",
+    "test_publication.py": "bd349c8acfb465f9ef3bbccb3f88a4218f9bd38051830c57a57e4c30f09719c5",
+    "test_youtube_mcp.py": "d3c4eb5d8c2b59e6dc36fc299c41ca2809e1cc689f7c3ea1e1b079d95ce7716e",
+    "youtube_mcp.py": "c8fe41ae64e00ee95dfc7c3fbfc1bc0383dfd94a7d705d7fdc94c625176d8f7b",
+    "youtube_publication.py": "b52231a326a0312deee7bf71bd146faeda433bd07de2a10476d049981b9d41f6"
+}
 PREVIOUS_READBACK = {
     "launch.py": "e3a9a66a55c43219ec302bea2b12d45ec3b3fa6fba6b546783b6c42509537500",
     "youtube_mcp.py": "d2c24c4bb780cfebd32b86a67aa817ab920e7f2ce6d07bac3a048d617409464b",
@@ -133,7 +141,7 @@ def install_root(home, config):
     if entry is None:
         root = home / "Library" / "Application Support" / "Adovo YouTube MCP"
         if root.exists():
-            require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_MERGED_FIELDS, PREVIOUS_LOCAL, PREVIOUS_FIELDS, PREVIOUS_ASSETS, PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "An unrecognized connector already occupies the installation folder.")
+            require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_152, PREVIOUS_MERGED_FIELDS, PREVIOUS_LOCAL, PREVIOUS_FIELDS, PREVIOUS_ASSETS, PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "An unrecognized connector already occupies the installation folder.")
     else:
         require(isinstance(entry, dict), "Existing youtube_local configuration is not a table.")
         args = entry.get("args", [])
@@ -143,7 +151,7 @@ def install_root(home, config):
         require(launch.is_absolute() and launch.name == "launch.py", "Expected an absolute reviewed launcher path.")
         root = launch.parent
         safe_directories(root, home)
-        require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_MERGED_FIELDS, PREVIOUS_LOCAL, PREVIOUS_FIELDS, PREVIOUS_ASSETS, PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "Existing connector source needs review before updating.")
+        require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_152, PREVIOUS_MERGED_FIELDS, PREVIOUS_LOCAL, PREVIOUS_FIELDS, PREVIOUS_ASSETS, PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "Existing connector source needs review before updating.")
     safe_directories(root, home)
     return root
 
@@ -342,7 +350,7 @@ def main():
                            sys.executable, "-I", "-B", str(Path(__file__).resolve()), "install", "--home", str(home), "--worker", token]
                 if managed:
                     command.append("--plugin-managed")
-                if args.action == "serve":
+                if args.action == "serve" or args.allow_unconfigured:
                     command.append("--allow-unconfigured")
                 result = subprocess.run(command, capture_output=args.action == "serve", env={"PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "TMPDIR": scratch})
                 if args.action == "install":

@@ -1,5 +1,48 @@
 # Changelog
 
+## 1.5.3 — 2026-12-06
+
+Fixes the manual fresh-install preparation command documented in v1.5.2.
+See [installation and upgrade instructions](docs/USAGE.md).
+
+### Fixed
+
+- `setup.py install --plugin-managed --allow-unconfigured` now forwards the
+  explicit flag to its contained installer worker. A fresh runtime can be
+  prepared before a Desktop OAuth app is provisioned. Previously the worker
+  rejected that documented command even though normal plugin startup worked.
+- The installer recognizes the exact reviewed v1.5.2 runtime during upgrade to
+  the versioned v1.5.3 server, in both default and existing registered locations.
+  Local OAuth configuration, channel grants, pending work and staged uploads are
+  retained. Unknown installed source remains rejected.
+
+### Validation
+
+- **111 offline tests passed:** 95 connector/publication/update tests and
+  16 installer tests. The new flag-forwarding regression fails against the
+  released v1.5.2 helper and passes with the fix.
+- The final package passed actual fresh manual preparation and repeated
+  installation in an isolated home. The contained server reported version
+  1.5.3, exposed all 13 tools and listed zero connected channels before local
+  provisioning. Setup did not start sign-in or edit global Codex settings.
+- Migration tests use the exact v1.5.2 runtime hashes and fake private fixtures
+  to verify preservation of configuration, grants, pending work and uploads in
+  both supported installation locations.
+
+### Compatibility and installation
+
+The 13 tools, Google scopes, dependencies and runtime network destinations are
+unchanged. The default missing-configuration guard still applies when the
+explicit preparation flag is absent. Fresh installations still need a valid
+Desktop OAuth app provisioned locally before connecting channels; no credentials
+are bundled and no Google consent or API access is claimed by these offline and
+isolated checks.
+
+Existing installations can update the plugin and reuse their protected local
+configuration and compatible grants. Do not replace the OAuth client or delete
+private state. This source publication does not install into the publisher's
+connected-channel runtime. The v1.5.2 tag and release assets are retained.
+
 ## 1.5.2 — 2026-12-06
 
 This release expands editing of existing YouTube videos beyond titles and
