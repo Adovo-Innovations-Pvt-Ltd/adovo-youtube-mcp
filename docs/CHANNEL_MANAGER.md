@@ -90,7 +90,11 @@ source and build a new package locally on another Mac.
 ## Local data and session boundaries
 
 Native settings expose no editable authorization properties. Their read tool
-returns native channel rows and an Add channel action. The dialog communicates
+returns native channel rows and an Add channel action. In v1.6.4 each row gets
+its name directly from that response, so newly added or renamed channels do not
+depend on a cached tool title. The Saved status has only one allowed value;
+echoing it performs no write, and other changes are rejected. Saved access is
+not a live Google health check. The dialog communicates
 only with the MCP Apps host bridge, with no external UI domains, HTTP requests
 or browser session storage. Opening it starts no Google consent. A local stdio
 supervisor validates fixed UI operations and delegates to existing contained

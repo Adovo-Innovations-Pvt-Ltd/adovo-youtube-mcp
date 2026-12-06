@@ -15,6 +15,7 @@ CAPABILITY = {'readTool': 'read_channel_settings', 'updateTool': 'update_channel
 RESOURCE = 'ui://adovo-youtube/channel-manager.html'
 APP = 'youtube_channel_manager'
 DETAIL = 'saved_channel_'
+SAVED = 'Saved'
 EMPTY = {'type': 'object', 'properties': {}, 'additionalProperties': False}
 OUTPUT = {'type': 'object', 'properties': {'schema': {'type': 'object'}, 'values': {'type': 'object'},
           'layout': {'type': 'array', 'items': {'type': 'object'}}}, 'required': ['schema', 'values']}
@@ -61,7 +62,9 @@ class NativeSettings:
         self.last_inventory = rows
         definitions = [tool(CAPABILITY['readTool'], 'Saved YouTube channels', EMPTY, output=OUTPUT),
             tool(CAPABILITY['updateTool'], 'Keep channel settings read-only',
-                {'type': 'object', 'properties': {'set': {'type': 'object', 'maxProperties': 0}},
+                {'type': 'object', 'properties': {'set': {'type': 'object', 'patternProperties': {
+                    '^saved_channel_UC[A-Za-z0-9_-]{22}$': {'type': 'string', 'enum': [SAVED]}},
+                    'additionalProperties': False}},
                  'required': ['set'], 'additionalProperties': False},
                 output={'type': 'object', 'properties': {'values': {'type': 'object'}}, 'required': ['values']}),
             tool(APP, 'Add channel', {'type': 'object', 'properties': {
@@ -70,17 +73,20 @@ class NativeSettings:
                 'additionalProperties': False}, read_only=False, resource=True)]
         for row in rows:
             definitions.append(tool(DETAIL + row['channel_id'], row['title'], EMPTY))
-        if not rows:
-            definitions.append(tool(DETAIL + 'empty', 'No saved channels', EMPTY))
+        definitions.append(tool(DETAIL + 'empty', 'No saved channels', EMPTY))
         return definitions
 
     def read(self):
         rows = self.rows()
-        items = [{'kind': 'tool', 'tool': DETAIL + row['channel_id'],
-                  'description': self.access(row) + ' · ' + row['channel_id']} for row in rows]
+        properties = {DETAIL + row['channel_id']: {
+            'type': 'string', 'title': row['title'],
+            'description': self.access(row) + ' · ' + row['channel_id'],
+            'enum': [SAVED], 'readOnly': True} for row in rows}
+        values = {name: SAVED for name in properties}
+        items = [{'kind': 'property', 'property': name} for name in properties]
         if not rows:
             items = [{'kind': 'tool', 'tool': DETAIL + 'empty', 'description': 'Add a channel after local OAuth app provisioning.'}]
-        return {'schema': {'type': 'object', 'properties': {}}, 'values': {}, 'layout': [
+        return {'schema': {'type': 'object', 'properties': properties}, 'values': values, 'layout': [
             {'kind': 'group', 'title': 'Saved YouTube channels', 'items': items},
             {'kind': 'group', 'title': 'Channel connection', 'items': [
                 {'kind': 'tool', 'tool': APP, 'description': 'Choose access and confirm a channel. Google sign-in opens only after you continue in the dialog.'}]}]}
@@ -89,8 +95,13 @@ class NativeSettings:
         local.require(isinstance(arguments, dict), 'Invalid settings arguments.')
         if name == CAPABILITY['readTool'] and not arguments:
             return result(self.read())
-        if name == CAPABILITY['updateTool'] and arguments == {'set': {}}:
-            return result({'values': {}})
+        if name == CAPABILITY['updateTool']:
+            local.require(set(arguments) == {'set'} and isinstance(arguments['set'], dict),
+                          'Channel settings cannot edit or remove saved authorizations.')
+            values = self.read()['values']
+            local.require(all(key in values and value == values[key] for key, value in arguments['set'].items()),
+                          'Channel settings cannot edit or remove saved authorizations.')
+            return result({'values': values})
         if name.startswith(DETAIL) and not arguments:
             channel_id = name[len(DETAIL):]
             if channel_id == 'empty' and not self.rows():

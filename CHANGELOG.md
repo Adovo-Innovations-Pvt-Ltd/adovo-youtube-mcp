@@ -1,5 +1,50 @@
 # Changelog
 
+## 1.6.4 — 2026-12-06
+
+- Fixes newly added channels showing an internal `saved_channel_…` key when
+  Codex has fresh Settings data and an older tool inventory. Each row now gets
+  its name directly from the current Settings response, including channel names
+  changed since startup and channel IDs containing hyphens.
+- Shows a fixed “Saved” status beside each channel. It has no alternate values;
+  echoed status values are accepted as a no-op. Other field changes, unknown
+  channels and authorization edits are rejected. Saved grants, access levels
+  and the contained connector are unchanged.
+- Preserves Add channel, explicit Google consent and the optional saved-detail
+  tools for compatibility. No Google requests or reconnections are needed for
+  this display fix.
+
+### Upgrade and use
+
+Update the existing marketplace/plugin to v1.6.4, retaining the same identity
+and local connector folder. For desktop loaders requiring the compatibility
+package, rebuild it from this release and refresh the existing marketplace
+entry. Reload Codex if it is still running v1.6.3. Do not delete private state
+or reconnect existing channels. See the [upgrade guide](docs/USAGE.md) and
+[desktop compatibility procedure](docs/CHANNEL_MANAGER.md#desktop-compatibility-package).
+
+Open **Plugins → Adovo YouTube MCP → Settings**. Channel rows show their current
+saved names, IDs and access, with a fixed Saved status. Add channel retains its
+existing Google consent and exact-channel confirmation flow. This release does
+not add YouTube channel creation or change scopes, provider hosts, dependencies
+or the v1.6.0 connector payload.
+
+### Validation
+
+- All 145 offline Python tests passed, including new-channel, rename, hyphenated
+  ID, Unicode-title and authorization-edit rejection regressions.
+- The hash-pinned Settings renderer shipped with the tested Codex build
+  reproduced the old fallback and rendered correct labels with a stale tool
+  inventory. This was an offline renderer check, not desktop automation.
+- The installed native MCP returned the expected saved identities and labels.
+  The current-window label was confirmed by the user. Saved authorization file
+  metadata and the projected channel inventory were preserved; no Google
+  consent, token refresh or video write was requested by the display-fix test.
+
+The source ZIP excludes OAuth credentials, tokens, private media, channel data
+and operational state. Fresh installations still require private local OAuth
+app provisioning. Existing compatible authorizations are reused.
+
 ## 1.6.3 — 2026-12-06
 
 Brings saved channel settings and Add channel into the Adovo plugin page in

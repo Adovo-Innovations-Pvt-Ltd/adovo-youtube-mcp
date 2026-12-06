@@ -3,7 +3,9 @@
 Manage connected YouTube channels from a local MCP host: read channel and video
 data, query Analytics, prepare private uploads, and apply reviewed video edits.
 
-Version **1.6.3** adds a focused Add channel dialog to native channel settings alongside thirteen channel/video tools. The runtime uses Python's standard
+Version **1.6.4** fixes saved channel names in native Settings when Codex's tool
+inventory is stale. It retains the focused Add channel dialog and thirteen
+channel/video tools. The runtime uses Python's standard
 library and requires **macOS with Python 3.11 or later**. It does not download
 dependencies or start Google sign-in during installation.
 
@@ -19,7 +21,7 @@ Publication and edits require an exact prepared plan and explicit approval for
 the selected channel, assets, metadata and Google destination. Connecting a
 channel does not authorize uploads. There is no delete tool.
 
-See the [v1.6.3 release notes](CHANGELOG.md#163--2026-12-06) and the
+See the [v1.6.4 release notes](CHANGELOG.md#164--2026-12-06) and the
 [upgrade and usage guide](docs/USAGE.md) for installation updates, examples,
 supported fields and verification limits.
 
@@ -106,8 +108,8 @@ Run the fake-only checks with an existing Python 3.11+ runtime:
 python3 -I -B tools/verify.py
 ```
 
-The suite verifies the exported file manifests and runs **142 offline tests**
-(95 connector/publication/update, 16 installer, 16 manager, 12 native-settings and 3 package-builder tests).
+The suite verifies the exported file manifests and runs **145 offline tests**
+(95 connector/publication/update, 16 installer, 16 manager, 15 native-settings and 3 package-builder tests).
 Tests use fake files, identities, grants and provider responses; they do not
 exercise Google or start sign-in. Use your required offline execution wrapper
 when your environment has one.
@@ -119,7 +121,7 @@ node plugins/adovo-youtube-mcp/skills/youtube-connect/tests/native_ui.cjs
 ```
 
 It exercises the MCP Apps bridge and dialog logic with a fake host and DOM. It
-does not assert browser layout or live Google consent. The v1.6.3 package retains
+does not assert browser layout or live Google consent. The v1.6.4 package retains
 the v1.6.0 connector payload unchanged; the new settings code lives in the plugin
 adapter and reuses existing protected authorizations.
 

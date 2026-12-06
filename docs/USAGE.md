@@ -1,11 +1,13 @@
-# Upgrade and use v1.6.3
+# Upgrade and use v1.6.4
 
 Use macOS, an existing Python 3.11+ runtime, and a local MCP/plugin host. This
 package fetches no dependencies. See the [release notes](../CHANGELOG.md) for
 changes and the [README](../README.md#install-from-this-source-checkout) for
 fresh-install OAuth provisioning.
 
-v1.6.3 simplifies Add channel into one focused view. It retains
+v1.6.4 fixes newly added channel names displaying an internal Settings key when
+Codex has an older tool inventory. Rows now carry their current names and a
+fixed Saved status directly in the Settings response. It retains
 [native channel settings](CHANNEL_MANAGER.md), the desktop compatibility builder,
 and the existing connector and tools. Open Plugins → Adovo YouTube MCP → Settings
 to see saved channels and use Add channel inside Codex.
@@ -51,9 +53,14 @@ code; adding another channel does not require a restart.
 
 After installing, ask: **“Check local setup and list my connected YouTube
 channels.”** Local connections use `list_connections` without contacting Google.
-Confirm the installed plugin manifest shows `1.6.3`; the
+Confirm the installed plugin manifest shows `1.6.4`; the
 `prepare_video_update` schema includes `tags` and the fields below. Online checks
 require authorization for the selected channel and Google destination.
+
+In Settings, verify that a recently added channel displays its saved name rather
+than `saved_channel_…`. The Saved status has no alternate values and cannot edit
+or remove a channel authorization. Reopen the plugin page after adding a channel;
+reload Codex after upgrading if an older plugin process is still running.
 
 ## Fresh install
 
