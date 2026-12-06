@@ -4,6 +4,7 @@ Publication patterns informed by youtube-kit 0.8.0 (MIT), copyright Eugene Kosha
 Its unchanged license and selected source are preserved under upstream/.
 """
 from contextlib import contextmanager
+from copy import deepcopy
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -24,6 +25,16 @@ LANGUAGE = re.compile(r'[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*\Z')
 STATUS_FIELDS = {'privacyStatus', 'license', 'embeddable', 'publicStatsViewable',
                  'selfDeclaredMadeForKids', 'containsSyntheticMedia'}
 SNIPPET_FIELDS = {'title', 'description', 'tags', 'categoryId', 'defaultLanguage', 'defaultAudioLanguage'}
+EDIT_FIELDS = {
+    'title': ('snippet', 'title'), 'description': ('snippet', 'description'), 'tags': ('snippet', 'tags'),
+    'category_id': ('snippet', 'categoryId'), 'language': ('snippet', 'defaultLanguage'),
+    'audio_language': ('snippet', 'defaultAudioLanguage'), 'privacy': ('status', 'privacyStatus'),
+    'publish_at': ('status', 'publishAt'), 'license': ('status', 'license'), 'embeddable': ('status', 'embeddable'),
+    'public_stats_viewable': ('status', 'publicStatsViewable'), 'made_for_kids': ('status', 'selfDeclaredMadeForKids'),
+    'synthetic_media': ('status', 'containsSyntheticMedia'),
+    'paid_promotion': ('paidProductPlacementDetails', 'hasPaidProductPlacement'),
+    'recording_date': ('recordingDetails', 'recordingDate'), 'localizations': ('localizations', None),
+}
 
 
 class PublicationError(Exception):
@@ -53,6 +64,14 @@ def text(value, maximum, label, *, required=False, byte_limit=False):
     return value
 
 
+def same_snippet_value(key, actual, expected):
+    if actual == expected:
+        return True
+    return (key == 'description' and isinstance(actual, str) and isinstance(expected, str)
+            and expected.endswith('\n') and not expected.endswith('\n\n')
+            and actual == expected[:-1])
+
+
 def validate_metadata(body, *, initial=True):
     require(isinstance(body, dict) and not set(body) - {'snippet', 'status', 'paidProductPlacementDetails', 'localizations', 'recordingDetails'}, 'Unsupported video metadata part.')
     snippet, status = body.get('snippet'), body.get('status')
@@ -73,7 +92,7 @@ def validate_metadata(body, *, initial=True):
     localizations = body.get('localizations', {})
     require(isinstance(localizations, dict) and len(localizations) <= 50, 'Invalid localizations.')
     for language, values in localizations.items():
-        require(LANGUAGE.fullmatch(language) and isinstance(values, dict) and set(values) == {'title', 'description'}, 'Invalid localized metadata.')
+        require(isinstance(language, str) and LANGUAGE.fullmatch(language) and isinstance(values, dict) and set(values) == {'title', 'description'}, 'Invalid localized metadata.')
         text(values['title'], 100, 'localized title', required=True)
         require(not any(c in values['title'] for c in '<>'), 'Localized titles cannot contain angle brackets.')
         text(values['description'], 5000, 'localized description', byte_limit=True)
@@ -185,6 +204,47 @@ def same_update_snapshot(actual, expected, *, allow_audio_default=False):
     if allow_audio_default and 'defaultAudioLanguage' not in expected['snippet']:
         actual['snippet'].pop('defaultAudioLanguage', None)
     return actual == expected
+
+
+def metadata_snapshot(video):
+    result = update_snapshot(video)
+    # Google omits this disclosure from reads; only an acknowledged write can verify it.
+    result['status'].pop('containsSyntheticMedia', None)
+    if result['status'].get('publishAt'):
+        result['status']['publishAt'] = timestamp(result['status']['publishAt'])
+    result['paidProductPlacementDetails'] = {'hasPaidProductPlacement': video.get('paidProductPlacementDetails', {}).get('hasPaidProductPlacement', False)}
+    result['localizations'] = deepcopy(video.get('localizations', {}))
+    recording = video.get('recordingDetails', {})
+    result['recordingDetails'] = {'recordingDate': timestamp(recording['recordingDate'])} if recording.get('recordingDate') else {}
+    return result
+
+
+def validate_edit_parts(metadata):
+    require(isinstance(metadata, dict) and bool(metadata) and not set(metadata) - set(part for part, _ in EDIT_FIELDS.values()), 'Unsupported existing-video metadata part.')
+    validation = {'snippet': metadata.get('snippet', {'title': 'Validation', 'categoryId': '22', 'defaultLanguage': 'en'}),
+                  'status': {'privacyStatus': 'private'},
+                  **{key: value for key, value in metadata.items() if key not in ('snippet', 'status')}}
+    validate_metadata(validation)
+    if 'status' in metadata:
+        require(isinstance(metadata['status'], dict) and {'privacyStatus', 'license', 'embeddable', 'publicStatsViewable'} <= set(metadata['status']), 'Status updates must preserve the current privacy, license, embedding and statistics settings.')
+        validate_status(metadata['status'])
+
+
+def same_metadata_snapshot(actual, expected, *, allow_audio_default=False):
+    actual, expected = deepcopy(actual), deepcopy(expected)
+    for value in (actual, expected):
+        language = value['snippet'].get('defaultLanguage')
+        alias = {key: value['snippet'][key] for key in ('title', 'description')}
+        if language and value['localizations'].get(language) == alias:
+            value['localizations'].pop(language)
+    actual['status'].pop('containsSyntheticMedia', None)
+    expected['status'].pop('containsSyntheticMedia', None)
+    if expected['status'].get('publishAt') and actual['status'].get('privacyStatus') == 'public':
+        due = datetime.fromisoformat(expected['status']['publishAt'].replace('Z', '+00:00')) <= datetime.now(timezone.utc)
+        if due:
+            expected['status'].update(privacyStatus='public')
+            expected['status'].pop('publishAt')
+    return same_update_snapshot(actual, expected, allow_audio_default=allow_audio_default)
 
 
 def caption_digest(value):
@@ -437,8 +497,9 @@ class Publisher:
             self.write(state_path, {'phase': 'complete', 'receipt': receipt})
             return {'plan_id': plan_id, 'phase': 'complete', 'receipt': receipt}
 
-    def prepare_update(self, channel_id, video_id, title=None, description=None):
-        require(title is not None or description is not None, 'Supply a title, a description, or both.')
+    def prepare_update(self, channel_id, video_id, title=None, description=None, **fields):
+        require(not set(fields) - (set(EDIT_FIELDS) - {'title', 'description'}), 'Unsupported existing-video edit field.')
+        require(title is not None or description is not None or bool(fields), 'Specify at least one existing-video field to update.')
         if title is not None:
             text(title, 100, 'title', required=True)
             require(not any(c in title for c in '<>'), 'Titles cannot contain angle brackets.')
@@ -446,12 +507,49 @@ class Publisher:
             text(description, 5000, 'description', byte_limit=True)
         identity = self.youtube.channel(channel_id)
         video = self.update_video(channel_id, video_id, self.youtube.access_token(channel_id))
-        before = update_snapshot(video)
-        after = {'snippet': dict(before['snippet']), 'status': dict(before['status'])}
-        after['snippet'].update({key: value for key, value in (('title', title), ('description', description)) if value is not None})
+        before = metadata_snapshot(video)
+        after = deepcopy(before)
+        fields = {**({'title': title} if title is not None else {}), **({'description': description} if description is not None else {}), **fields}
+        for field, value in fields.items():
+            part, key = EDIT_FIELDS[field]
+            if field == 'publish_at':
+                require(isinstance(value, str), 'Use an ISO 8601 schedule or an empty string to cancel it.')
+                if not value:
+                    after['status'].pop('publishAt', None)
+                    continue
+                require(before['status'].get('privacyStatus') == 'private', 'Only an eligible private, never-published video can be scheduled. YouTube enforces publication history.')
+                value = timestamp(value, future=True)
+            elif field == 'recording_date':
+                value = timestamp(value)
+            elif field == 'tags':
+                require(isinstance(value, list) and all(isinstance(tag, str) and 1 <= len(tag) <= 100 for tag in value), 'Tags must be strings of at most 100 characters.')
+                require(all(len(tag) != 1 or ord(tag) > 255 for tag in value), 'YouTube drops single-character ASCII/Latin-1 tags; use longer tags.')
+                require(len({tag.casefold() for tag in value}) == len(value), 'Duplicate tags are not supported.')
+            if key is None:
+                after[part] = deepcopy(value)
+            else:
+                after[part][key] = deepcopy(value)
+        old_language = before['snippet'].get('defaultLanguage')
+        old_alias = {key: before['snippet'][key] for key in ('title', 'description')}
+        new_alias = {key: after['snippet'][key] for key in ('title', 'description')}
+        if 'localizations' not in fields and old_language == after['snippet'].get('defaultLanguage') and before['localizations'].get(old_language) == old_alias:
+            after['localizations'][old_language] = new_alias
+        if 'localizations' in fields and isinstance(after['localizations'], dict):
+            language = after['snippet'].get('defaultLanguage')
+            require(language not in after['localizations'] or after['localizations'][language] == new_alias,
+                    'Edit default-language text with title/description; its localization entry must match those main values.')
+        validate_metadata({**after, 'status': {'privacyStatus': 'private'}})
+        if any(EDIT_FIELDS[field][0] == 'status' for field in fields):
+            validate_status(after['status'])
+        parts = sorted(part for part in {EDIT_FIELDS[field][0] for field in fields} if after[part] != before[part])
+        if parts:
+            validate_edit_parts({part: after[part] for part in parts})
+        changed = [field for field, (part, key) in EDIT_FIELDS.items()
+                   if field in fields and (before[part] if key is None else before[part].get(key)) != (after[part] if key is None else after[part].get(key))]
         review = {'channel_id': channel_id, 'channel_title': identity['title'], 'video_id': video_id,
                   'video_url': 'https://www.youtube.com/watch?v=' + video_id, 'before': before, 'after': after,
-                  'changed_fields': [key for key in ('title', 'description') if before['snippet'][key] != after['snippet'][key]]}
+                  'changed_fields': changed, 'format': 'metadata-v2', 'parts': parts,
+                  'verification_limits': ['synthetic_media: prior value is not readable; verification requires its write-response acknowledgment.'] if 'synthetic_media' in fields else []}
         confirmation = hashlib.sha256(json.dumps(review, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
         plan_id = hashlib.sha256(('video-update\n' + confirmation).encode()).hexdigest()
         plan_path, state_path = self.update_paths(plan_id)
@@ -464,7 +562,7 @@ class Publisher:
                 self.write(state_path, {'phase': 'prepared'})
         return {'plan_id': plan_id, 'confirmation_hash': confirmation, 'review': review,
                 'phase': self.read(state_path)['phase'],
-                'next': 'Review the exact before/after title and description and obtain approval before apply_video_update. Preparing writes no video metadata.'}
+                'next': 'Review the complete before/after metadata, visibility, schedule and verification limits before approval for apply_video_update. Preparing writes no video metadata.'}
 
     def apply_update(self, channel_id, plan_id, confirmation_hash):
         plan_path, state_path = self.update_paths(plan_id)
@@ -483,33 +581,52 @@ class Publisher:
                 query={'part': 'id,snippet', 'mine': 'true'}, token=token).get('items', [])
             require(len(mine) == 1 and mine[0]['id'] == channel_id, 'The access token does not belong to the selected channel.')
             video = self.update_video(channel_id, review['video_id'], token)
-            current = update_snapshot(video)
-            if state['phase'] == 'prepared' and not same_update_snapshot(current, review['after']):
-                require(same_update_snapshot(current, review['before']),
+            extended = review.get('format') == 'metadata-v2'
+            snapshot = metadata_snapshot if extended else update_snapshot
+            matches = same_metadata_snapshot if extended else same_update_snapshot
+            current = snapshot(video)
+            disclosure = extended and 'synthetic_media' in review['changed_fields']
+            if state['phase'] == 'prepared' and (not matches(current, review['after']) or disclosure):
+                require(matches(current, review['before']),
                         'Video metadata or settings changed after preview. Prepare and approve a new update; nothing was overwritten.')
                 etag = video.get('etag')
-                validate_request('update_snippet', token, {'video_id': review['video_id'], 'snippet': review['after']['snippet'], 'etag': etag})
+                parts = review['parts'] if extended else ['snippet']
+                operation = 'update_snippet' if parts == ['snippet'] else 'update_metadata'
+                arguments = {'video_id': review['video_id'], 'etag': etag}
+                arguments.update({'snippet': review['after']['snippet']} if operation == 'update_snippet' else
+                                 {'metadata': {part: review['after'][part] for part in parts}})
+                validate_request(operation, token, arguments)
                 state['phase'] = 'attempted'
                 self.write(state_path, state)
-                self.youtube.google.publication('update_snippet', token,
-                    {'video_id': review['video_id'], 'snippet': review['after']['snippet'], 'etag': etag})
-                current = update_snapshot(self.update_video(channel_id, review['video_id'], token))
+                response = self.youtube.google.publication(operation, token, arguments)
+                if disclosure and response.get('id') == review['video_id'] and response.get('status', {}).get('containsSyntheticMedia') is review['after']['status']['containsSyntheticMedia']:
+                    state['acknowledged_synthetic_media'] = response['status']['containsSyntheticMedia']
+                    self.write(state_path, state)
+                current = snapshot(self.update_video(channel_id, review['video_id'], token))
+            if disclosure and 'acknowledged_synthetic_media' not in state:
+                return {'plan_id': plan_id, 'phase': 'uncertain', 'next': 'Synthetic-media disclosure is not readable through videos.list and its write acknowledgment is unavailable. Inspect in YouTube Studio; this plan will never resend it.'}
             if state['phase'] == 'attempted':
                 for _ in range(4):
-                    if same_update_snapshot(current, review['after'], allow_audio_default=True):
+                    if matches(current, review['after'], allow_audio_default=True):
                         break
                     time.sleep(0.5)
-                    current = update_snapshot(self.update_video(channel_id, review['video_id'], token))
-                if same_update_snapshot(current, review['before'], allow_audio_default=True) and not same_update_snapshot(current, review['after'], allow_audio_default=True):
+                    current = snapshot(self.update_video(channel_id, review['video_id'], token))
+                if matches(current, review['before'], allow_audio_default=True) and not matches(current, review['after'], allow_audio_default=True):
                     return {'plan_id': plan_id, 'phase': 'verifying',
                             'next': 'YouTube readback is pending. Retry this same plan to read again; no additional write will be attempted.'}
-            require(same_update_snapshot(current, review['after'], allow_audio_default=state['phase'] == 'attempted'), 'Video update readback differs from the approved plan. Inspect before retrying.')
+            require(matches(current, review['after'], allow_audio_default=state['phase'] == 'attempted'), 'Video update readback differs from the approved plan. Inspect before retrying.')
             receipt = {'channel_id': channel_id, 'video_id': review['video_id'], 'video_url': review['video_url'],
                        'title': current['snippet']['title'], 'description': current['snippet']['description'],
                        'verified_status': current['status'].get('privacyStatus'),
                        'verified_on': datetime.now(timezone.utc).isoformat(),
                        'server_added_fields': {key: current['snippet'][key] for key in ('defaultAudioLanguage',)
                                                if key not in review['after']['snippet'] and key in current['snippet']}}
+            if extended:
+                receipt.update(verified_metadata=current, changed_fields=review['changed_fields'],
+                               acknowledged_write_only_fields={'containsSyntheticMedia': state['acknowledged_synthetic_media']} if disclosure else {})
+                language = current['snippet'].get('defaultLanguage')
+                alias = {key: current['snippet'][key] for key in ('title', 'description')}
+                receipt['server_added_localizations'] = {language: alias} if language and language not in review['after']['localizations'] and current['localizations'].get(language) == alias else {}
             self.write(state_path, {'phase': 'complete', 'receipt': receipt})
             return {'plan_id': plan_id, 'phase': 'complete', 'receipt': receipt}
 
@@ -615,7 +732,7 @@ class Publisher:
                     if key == 'tags':
                         require(isinstance(actual_value, list) and all(isinstance(tag, str) for tag in actual_value), 'YouTube returned invalid tags. The video remains private.')
                         actual_value, expected = sorted(actual_value), sorted(expected)
-                    require(actual_value == expected, 'YouTube metadata differs from the approved plan (' + key + '). Review it before release.')
+                    require(same_snippet_value(key, actual_value, expected), 'YouTube metadata differs from the approved plan (' + key + '). Review it before release.')
                 for part in ('paidProductPlacementDetails', 'localizations', 'recordingDetails'):
                     if part in plan['metadata']:
                         require(video.get(part) == plan['metadata'][part], 'YouTube metadata differs from the approved plan. Review it before release.')
@@ -642,7 +759,8 @@ def validate_request(operation, token, args):
               'caption_status': {'video_id'}, 'finalize': {'video_id', 'status'},
               'playlist_status': {'playlist_id'}, 'playlist_contains': {'playlist_id', 'video_id'},
               'playlist_add': {'playlist_id', 'video_id'}, 'update_snippet': {'video_id', 'snippet', 'etag'},
-              'caption_update': {'caption_id', 'file', 'etag'}, 'caption_download': {'caption_id'}}
+              'caption_update': {'caption_id', 'file', 'etag'}, 'caption_download': {'caption_id'},
+              'update_metadata': {'video_id', 'metadata', 'etag'}}
     require(isinstance(operation, str) and operation in fields and isinstance(args, dict) and set(args) == fields[operation], 'Unapproved publication operation or fields.')
     require(isinstance(token, str) and 1 <= len(token) <= 8192 and '\r' not in token and '\n' not in token, 'Invalid publication bearer token.')
     if 'video_id' in args:
@@ -658,6 +776,8 @@ def validate_request(operation, token, args):
         validate_status(args['status'])
     if operation == 'update_snippet':
         validate_metadata({'snippet': args['snippet'], 'status': {'privacyStatus': 'private'}})
+    if operation == 'update_metadata':
+        validate_edit_parts(args['metadata'])
     if 'etag' in args:
         require(isinstance(args['etag'], str) and re.fullmatch(r'(?:[A-Za-z0-9_+/=-]{1,250}|"[A-Za-z0-9_+/=-]{1,250}")', args['etag']), 'A valid current video ETag is required.')
     if 'file' in args:
@@ -785,6 +905,10 @@ def handle_request(operation, token, args, uploads, connection):
             data={'id': args['video_id'], 'snippet': args['snippet']}, headers={'If-Match': etag})
     if operation == 'playlist_status':
         return request('GET', '/youtube/v3/playlists', query={'part': 'snippet', 'id': args['playlist_id']})
+    if operation == 'update_metadata':
+        etag = args['etag'] if args['etag'].startswith('"') else '"' + args['etag'] + '"'
+        return request('PUT', '/youtube/v3/videos', query={'part': ','.join(sorted(args['metadata']))},
+                       data={'id': args['video_id'], **args['metadata']}, headers={'If-Match': etag})
     if operation == 'playlist_contains':
         return request('GET', '/youtube/v3/playlistItems', query={'part': 'contentDetails', 'playlistId': args['playlist_id'], 'videoId': args['video_id'], 'maxResults': 1})
     if operation == 'playlist_add':

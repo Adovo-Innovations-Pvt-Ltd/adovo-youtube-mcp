@@ -21,7 +21,7 @@ import tempfile
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-VERSION = "1.4.0"
+VERSION = "1.5.2"
 ROOT = Path(__file__).resolve().parent
 PRIVATE = ROOT / ".private"
 _publication_spec = importlib.util.spec_from_file_location("youtube_publication", ROOT / "youtube_publication.py")
@@ -319,6 +319,25 @@ def schema(properties, required=()):
 
 
 CHANNEL = {"type": "string", "pattern": "^UC[A-Za-z0-9_-]{22}$", "description": "Exact ID from list_connections. Always select a channel explicitly."}
+VIDEO_UPDATE_FIELDS = {
+    'channel_id': CHANNEL, 'video_id': {'type': 'string', 'pattern': '^[A-Za-z0-9_-]{11}$'},
+    'title': {'type': 'string', 'maxLength': 100}, 'description': {'type': 'string', 'maxLength': 5000},
+    'tags': {'type': 'array', 'minItems': 0, 'maxItems': 500, 'items': {'type': 'string', 'pattern': '^.+$', 'maxLength': 100},
+             'description': 'Replace the complete tag list; [] clears it. Combined YouTube limit is 500 characters.'},
+    'category_id': {'type': 'string', 'pattern': '^[0-9]{1,4}$'},
+    'language': {'type': 'string', 'pattern': '^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$'},
+    'audio_language': {'type': 'string', 'pattern': '^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$'},
+    'privacy': {'type': 'string', 'enum': ['private', 'unlisted', 'public']},
+    'publish_at': {'type': 'string', 'maxLength': 40, 'description': 'Future ISO8601 timestamp with timezone for an eligible private, never-published video. Empty string cancels a schedule.'},
+    'license': {'type': 'string', 'enum': ['youtube', 'creativeCommon']},
+    'embeddable': {'type': 'boolean'}, 'public_stats_viewable': {'type': 'boolean', 'description': 'Extended watch-page statistics only; ordinary views and ratings remain visible.'},
+    'made_for_kids': {'type': 'boolean'}, 'paid_promotion': {'type': 'boolean'},
+    'synthetic_media': {'type': 'boolean', 'description': 'Realistic altered/synthetic content disclosure. Prior value is not readable; write-response acknowledgment only.'},
+    'recording_date': {'type': 'string', 'maxLength': 40, 'description': 'Set a recording date using ISO8601 with timezone; clearing is not supported.'},
+    'localizations': {'type': 'object', 'maxProperties': 50,
+                      'description': 'Replace the complete language-to-title/description map; {} clears it. A default language is required for nonempty localizations.',
+                      'additionalProperties': {'type': 'object', 'properties': {'title': {'type': 'string', 'maxLength': 100}, 'description': {'type': 'string', 'maxLength': 5000}}, 'required': ['title', 'description'], 'additionalProperties': False}},
+}
 TOOLS = [
     {"name": "list_connections", "description": "List locally authorized YouTube channels without contacting Google. No credentials returned.", "inputSchema": schema({})},
     {"name": "get_channel", "description": "Read the selected connected channel's title and lifetime statistics.", "inputSchema": schema({"channel_id": CHANNEL}, ("channel_id",))},
@@ -339,10 +358,10 @@ TOOLS += [
     {"name": "apply_video_asset_update", "description": "Apply an exact prepared thumbnail or caption replacement only after user approval covers the file, owned channel/video/track and Google's YouTube API destination. Confirmation hashes bind content, not consent. Preserves video metadata/visibility and caption track settings. An attempted plan never repeats its write. Caption verification retries only read; thumbnail success means API acceptance, not pixel verification. An uncertain thumbnail response needs inspection in YouTube Studio.",
      "inputSchema": schema({"channel_id": CHANNEL, "plan_id": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "confirmation_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}, ("channel_id", "plan_id", "confirmation_hash")),
      "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": True}},
-    {"name": "prepare_video_update", "description": "Preview title and/or description changes for an existing owned video. Preserves tags, category, languages and video settings. No video metadata is written. Review exact before/after values and obtain user approval before applying.",
-     "inputSchema": schema({"channel_id": CHANNEL, "video_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{11}$"}, "title": {"type": "string", "maxLength": 100}, "description": {"type": "string", "maxLength": 5000}}, ("channel_id", "video_id")),
+    {"name": "prepare_video_update", "description": "Preview existing-video edits to title, description, tags, category, languages, privacy/schedule, license, embedding/statistics, audience/disclosures, localizations or recording date. Preserves unrequested supported metadata. Only changed parts are written later. Review exact before/after values and limits, especially visibility and write-only synthetic disclosure. Preparing writes no Google metadata.",
+     "inputSchema": schema(VIDEO_UPDATE_FIELDS, ("channel_id", "video_id")),
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}},
-    {"name": "apply_video_update", "description": "Apply the exact approved title/description update. Requires explicit user authorization for the selected channel, video and before/after values; confirmation_hash binds content but is not consent. Uses fresh ownership/concurrency checks and verifies readback. Repeating a completed plan does not write again. Transfers metadata to Google's YouTube API.",
+    {"name": "apply_video_update", "description": "Apply an exact approved existing-video metadata update, including any visibility/schedule changes. Requires explicit user authorization for the selected channel/video, complete before/after values, schedule, disclosures and Google destination; the hash binds content but is not consent. Uses ownership, snapshot and ETag checks. Attempted plans never resend a write. Readable fields are verified; synthetic disclosure requires its saved write-response acknowledgment or remains uncertain.",
      "inputSchema": schema({"channel_id": CHANNEL, "plan_id": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "confirmation_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}, ("channel_id", "plan_id", "confirmation_hash")),
      "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": True}},
     {"name": "prepare_publication", "description": "Prepare an exact publication preview from a staged uploads/ manifest. No media is uploaded. Review channel, media hashes, title, description, tags, disclosures, cover, captions, playlists and schedule with the user before publishing.",
@@ -368,8 +387,12 @@ def validate(arguments, definition):
             raise SafeError("Invalid value for " + name)
         if kind == "integer" and (type(value) is not int or not rule["minimum"] <= value <= rule["maximum"]):
             raise SafeError("Invalid value for " + name)
-        if kind == "array" and (not isinstance(value, list) or not rule["minItems"] <= len(value) <= rule["maxItems"] or any(not isinstance(v, str) or not re.fullmatch(rule["items"]["pattern"], v) for v in value)):
+        if kind == "array" and (not isinstance(value, list) or not rule["minItems"] <= len(value) <= rule["maxItems"] or any(not isinstance(v, str) or len(v) > rule['items'].get('maxLength', 200) or not re.fullmatch(rule["items"]["pattern"], v) for v in value)):
             raise SafeError("Invalid value for " + name)
+        if kind == 'boolean' and type(value) is not bool:
+            raise SafeError('Invalid value for ' + name)
+        if kind == 'object' and (not isinstance(value, dict) or len(value) > rule.get('maxProperties', 50)):
+            raise SafeError('Invalid value for ' + name)
         if "enum" in rule and value not in rule["enum"]:
             raise SafeError("Invalid value for " + name)
 

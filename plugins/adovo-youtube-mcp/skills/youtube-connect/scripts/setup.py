@@ -26,6 +26,27 @@ PREVIOUS_READBACK = {
     "test_youtube_mcp.py": "f6430bcb5ffa2cf8aa37e2822b0a16c2008dc53f7b1ebbecdb40658485cd6bfa",
     "test_publication.py": "5ae7d6a1fb2a996b12dac5e5ec8c188ed2e4eee575af7eb60f0f2f6a827a715c",
 }
+PREVIOUS_ASSETS = {
+    'launch.py': 'e3a9a66a55c43219ec302bea2b12d45ec3b3fa6fba6b546783b6c42509537500',
+    'youtube_mcp.py': '31fb8a5ff6354b4cefc5f82a2f4bf3b4e422ccd7d94aa55d9b8a27afddb50b69',
+    'google_broker.py': '03b4842e798889eea6936f2256dd10f369b65810a9a8a10312824d7ca5f48e54',
+    'youtube_publication.py': 'f6a76e8b64e601e3fef573689f09be60a20e4c299daff6995c46a641b30f9822',
+    'test_publication.py': '6ae7e8e35aaebea22016e5f09107f9dc2fcc6c8f6ba17d5eef319a549609f188',
+    'test_youtube_mcp.py': 'd3c4eb5d8c2b59e6dc36fc299c41ca2809e1cc689f7c3ea1e1b079d95ce7716e',
+}
+PREVIOUS_LOCAL = {**PREVIOUS_ASSETS, 'youtube_publication.py': 'ce9c047a59fb9e41a72221bd7977f8d8802c4350147f799749089093debefda6'}
+PREVIOUS_FIELDS = {
+    **PREVIOUS_ASSETS,
+    'youtube_mcp.py': '38b159189647c1db3ceb492764325a6f5e50380ed1775e32f041251966ce1f2e',
+    'youtube_publication.py': '962f2bf4cc2499d2112683517e02c4b99a3f0f7160c1096878ef74c6814f7e29',
+    'test_publication.py': '6381aef68c78c20f19208d6300dfa889a9e1c43f96c44adb35b1e71d71432ecc',
+}
+PREVIOUS_MERGED_FIELDS = {
+    **PREVIOUS_ASSETS,
+    'youtube_mcp.py': 'a3970adefcd1153e872ea58b9cbf8ed4559df16f988cadb36c196c0a91e54444',
+    'youtube_publication.py': '9476b4441a96dbfa22a3650bb44504cad7d471b250b6fcbc56041b1aff5b491c',
+    'test_publication.py': '74893e2931fd06424f779029bf63ef6312e6d6c471b6fdb1f8812ee778ee4bac',
+}
 PREVIOUS = {
     "launch.py": "e3a9a66a55c43219ec302bea2b12d45ec3b3fa6fba6b546783b6c42509537500",
     "youtube_mcp.py": "86e04f5b74bcc2fada22af5ddd69a1c24e0ded6ab009729216811a2edf2fce69",
@@ -112,7 +133,7 @@ def install_root(home, config):
     if entry is None:
         root = home / "Library" / "Application Support" / "Adovo YouTube MCP"
         if root.exists():
-            require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "An unrecognized connector already occupies the installation folder.")
+            require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_MERGED_FIELDS, PREVIOUS_LOCAL, PREVIOUS_FIELDS, PREVIOUS_ASSETS, PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "An unrecognized connector already occupies the installation folder.")
     else:
         require(isinstance(entry, dict), "Existing youtube_local configuration is not a table.")
         args = entry.get("args", [])
@@ -122,7 +143,7 @@ def install_root(home, config):
         require(launch.is_absolute() and launch.name == "launch.py", "Expected an absolute reviewed launcher path.")
         root = launch.parent
         safe_directories(root, home)
-        require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "Existing connector source needs review before updating.")
+        require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_MERGED_FIELDS, PREVIOUS_LOCAL, PREVIOUS_FIELDS, PREVIOUS_ASSETS, PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "Existing connector source needs review before updating.")
     safe_directories(root, home)
     return root
 

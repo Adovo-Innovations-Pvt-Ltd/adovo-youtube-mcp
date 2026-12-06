@@ -1,5 +1,19 @@
 # Publication after connection
 
+## Existing-video metadata edits in 1.5.2
+
+YouTube may include a default-language localization equal to the main title/description in readback. That redundant alias is compared through the main fields; all non-default translations remain exact. An added alias is reported in receipt.server_added_localizations. An explicit default-language localization must match the approved main text, so a localization cannot silently change the main title/description. A title-only edit never gains an extra localization write solely to update this derived alias.
+
+prepare_video_update accepts title, description, tags, category_id, language, audio_language, privacy, publish_at, license, embeddable, public_stats_viewable, made_for_kids, paid_promotion, synthetic_media, localizations and recording_date. Apply the exact approved plan with apply_video_update. Public, unlisted and private owned videos can have supported metadata edited; the private test fixture is not permission to change its visibility.
+
+Tags replace the entire list; [] clears it. Localizations replace the entire language-to-title/description map; {} clears it. Nonempty localizations require a default language. Recording date and languages can be set, but clearing them is not implemented because omission preserves/reset behavior is field-specific. Scheduling requires a future ISO8601 time with timezone, currently private visibility and a never-published video; Google enforces publication history. An empty publish_at cancels an existing schedule. A previously published video cannot be scheduled again through this endpoint. No past-time publication shortcut is allowed. public_stats_viewable affects extended statistics, not ordinary views/ratings.
+
+The preview shows complete supported before/after values and changed parts. Approval must cover the exact channel/video, values, disclosures, visibility/schedule and www.googleapis.com; OAuth refresh remains only at oauth2.googleapis.com. Unrequested supported metadata is preserved, complete writable values are carried inside each changed part, and only changed parts are sent in one conditional ETag PUT. Tags must satisfy the combined 500-character limit; the new editor rejects duplicate tags, tags over 100 characters and single-character ASCII/Latin-1 tags that Google silently drops.
+
+Google does not return containsSyntheticMedia in videos.list. New metadata snapshots therefore treat its previous value as unknown and omit the field from unrelated status edits, which preserves it. An explicit synthetic_media change is verified only by an exact saved write-response acknowledgment, reported separately from readable verified_metadata. A lost/missing acknowledgment returns uncertain and the same plan never resends. The previous disclosure cannot be reconstructed for an automatic restoration test. Do not claim a later GET verifies it, and do not infer a disclosure from the content without the user's instruction.
+
+Old title/description plans remain compatible. Attempted new plans only read on retry; completed plans return saved receipts. Readable fields are checked after the write, including unchanged supported parts. A future schedule that takes effect during read-only recovery can be recognized as the already approved public release. Deprecated location fields, brand-partner linking, playlist membership and other unsupported/studio-only settings are outside this metadata editor. Media, thumbnails and captions use their existing separate workflows.
+
 ## Existing-video thumbnails and captions
 
 Version 1.4.0 adds get_video_captions, prepare_video_asset_update and apply_video_asset_update. Stage an owner-only JPEG/PNG thumbnail or UTF-8 timed SRT/VTT file in uploads. Prepare exactly one thumbnail_file OR an existing caption_id plus caption_file, with the explicit owned channel_id and video_id. Caption selection verifies the exact standard track belongs to the owned video; automatic tracks are rejected. The current caption must be serving. Preparation downloads its VTT contents for comparison; it uploads no media. Cue verification supports at most 8 MB of UTF-8 text, compares text and millisecond timings across SRT/VTT conversion, and does not compare presentation styling.
@@ -18,7 +32,7 @@ Prepare with the explicit channel and manifest filename. Show the returned compl
 
 Initial upload stays private. Processing, cover, captions, playlist ownership and stored metadata are checked before applying the approved visibility/schedule. Scheduling uses private privacy plus a future ISO8601 publish_at with explicit timezone. Google executes the accepted release; the local host must remain available until upload/finalization complete. A private upload without publish_at stays private. Publishing requires the separate management grant and never follows automatically from channel connection.
 
-## Existing-video title and description updates
+## Title/description-only edits and legacy plans
 
 Use prepare_video_update with the explicit channel_id, owned video_id, and title and/or description. An empty description explicitly clears it; an omitted field is preserved. Show the complete before/after review, preserved snippet fields and video settings. Obtain user approval for those exact values going to Google's YouTube API before apply_video_update. Existing authorization that already covers that exact edit is sufficient; do not ask twice.
 

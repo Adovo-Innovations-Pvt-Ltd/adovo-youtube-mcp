@@ -3,7 +3,7 @@
 Manage connected YouTube channels from a local MCP host: read channel and video
 data, query Analytics, prepare private uploads, and apply reviewed video edits.
 
-Version **1.4.0** provides thirteen tools. The runtime uses Python's standard
+Version **1.5.2** provides thirteen tools. The runtime uses Python's standard
 library and requires **macOS with Python 3.11 or later**. It does not download
 dependencies or start Google sign-in during installation.
 
@@ -12,12 +12,16 @@ dependencies or start Google sign-in during installation.
 | Connected channels and video data | `list_connections`, `get_channel`, `list_videos`, `get_video_details` |
 | Performance reports | `get_analytics` |
 | Uploads and publication progress | `prepare_publication`, `publish_publication`, `get_publication_status` |
-| Existing video titles and descriptions | `prepare_video_update`, `apply_video_update` |
+| Existing video metadata, tags, translations and supported settings | `prepare_video_update`, `apply_video_update` |
 | Existing caption tracks and asset replacements | `get_video_captions`, `prepare_video_asset_update`, `apply_video_asset_update` |
 
 Publication and edits require an exact prepared plan and explicit approval for
 the selected channel, assets, metadata and Google destination. Connecting a
 channel does not authorize uploads. There is no delete tool.
+
+See the [v1.5.2 release notes](CHANGELOG.md#152--2026-12-06) and the
+[upgrade and usage guide](docs/USAGE.md) for installation updates, examples,
+supported fields and verification limits.
 
 ## Install from this source checkout
 
@@ -85,20 +89,30 @@ Run the fake-only checks with an existing Python 3.11+ runtime:
 python3 -I -B tools/verify.py
 ```
 
-The suite verifies the exported file manifests and runs **87 offline tests**.
+The suite verifies the exported file manifests and runs **109 offline tests**
+(95 connector/publication/update tests and 14 installer tests).
 Tests use fake files, identities, grants and provider responses; they do not
 exercise Google or start sign-in. Use your required offline execution wrapper
 when your environment has one.
 
-Title/description updates preserve other writable snippet fields and video
-settings. Caption file replacement keeps the existing standard track ID and
+Metadata updates preserve unrequested supported fields, write only changed API
+parts, and use ownership, snapshot and ETag checks. Supported edits now include
+tags, category, languages, privacy/schedule, license, embedding, extended
+statistics, audience/disclosures, translations and recording date, alongside
+title/description. Caption file replacement keeps the existing standard track ID and
 settings, then verifies downloaded cue text and millisecond timings; presentation
 styling is not compared. Thumbnail receipts confirm API acceptance of the exact
 hashed file, without pixel or CDN-propagation verification. An attempted update
 plan does not resend a write; uncertain results require inspection or read-only
 recovery of that same plan.
 
-The local feature build passed its offline suite. Thumbnail/caption live
+The local feature build passed its offline suite. A synthetic private video also
+passed a metadata update-and-restore test for tags, category, both languages,
+embedding, extended statistics and a translation; visibility stayed private.
+Scheduling, visibility transitions and disclosure edits were tested offline.
+Synthetic-media disclosure has write-response acknowledgment only; a later
+video read cannot verify it. See the release notes for full coverage and limits.
+Thumbnail/caption live
 replacement testing is a separately authorized operation and is not represented
 as completed by this source publication.
 

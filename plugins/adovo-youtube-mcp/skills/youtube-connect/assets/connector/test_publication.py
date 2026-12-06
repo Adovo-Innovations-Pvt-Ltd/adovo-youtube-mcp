@@ -38,6 +38,7 @@ class FakeGoogle:
                       'trackKind': 'standard', 'language': 'en', 'name': 'English', 'isDraft': False, 'status': 'serving'}}
         self.caption_text = '1\n00:00:00,000 --> 00:00:01,000\nOriginal captions.\n'
         self.asset_reply_lost = False
+        self.echo_default_localization = False
 
     def request(self, *args, **kwargs):
         return {'items': [{'id': self.channel_id}]}
@@ -55,9 +56,13 @@ class FakeGoogle:
             self.uploaded = True
             return {'video_id': VIDEO}
         if operation == 'video_status':
-            return {'items': [{**self.metadata, 'id': VIDEO, 'etag': self.etag, 'snippet': {**self.metadata['snippet'], 'channelId': self.channel_id}, 'status': self.final_status,
+            result = {'items': [{**self.metadata, 'id': VIDEO, 'etag': self.etag, 'snippet': {**self.metadata['snippet'], 'channelId': self.channel_id}, 'status': self.final_status,
                                'processingDetails': {'processingStatus': self.processing},
                                'contentDetails': {'hasCustomThumbnail': self.thumbnail}}]}
+            if self.echo_default_localization:
+                language = self.metadata['snippet']['defaultLanguage']
+                result['items'][0]['localizations'] = {**copy.deepcopy(self.metadata.get('localizations', {})), language: {key: self.metadata['snippet'][key] for key in ('title', 'description')}}
+            return result
         if operation == 'thumbnail':
             self.thumbnail = True
             if self.asset_reply_lost:
@@ -101,6 +106,19 @@ class FakeGoogle:
             if self.update_reply_lost:
                 raise pub.PublicationError('Simulated lost response after the write')
             return {'id': VIDEO}
+        if operation == 'update_metadata':
+            if args['etag'] != self.etag:
+                raise pub.PublicationError('Google publication request returned HTTP 412. No provider payload was logged.')
+            for part, value in args['metadata'].items():
+                if part == 'status':
+                    preserved = {k: v for k, v in self.final_status.items() if k == 'containsSyntheticMedia' and k not in value}
+                    self.final_status = {**copy.deepcopy(value), **preserved}
+                else:
+                    self.metadata[part] = copy.deepcopy(value)
+            self.etag = '"metadata-v2"'
+            if self.update_reply_lost:
+                raise pub.PublicationError('Simulated lost metadata response after the write')
+            return {'id': VIDEO, **copy.deepcopy(args['metadata'])}
         raise AssertionError(operation)
 
 
@@ -472,7 +490,7 @@ class PublicationTests(unittest.TestCase):
         result = yt.tool_call(self.youtube, 'apply_video_update', {'channel_id': CHANNEL, 'plan_id': plan['plan_id'], 'confirmation_hash': plan['confirmation_hash']})
         self.assertEqual(result['receipt']['title'], 'Tool title')
         with self.assertRaises(yt.SafeError):
-            yt.tool_call(self.youtube, 'prepare_video_update', {'channel_id': CHANNEL, 'video_id': VIDEO, 'title': 'Tool title', 'privacy': 'public'})
+            yt.tool_call(self.youtube, 'prepare_video_update', {'channel_id': CHANNEL, 'video_id': VIDEO, 'title': 'Tool title', 'unsupported_field': 'public'})
 
     def test_update_etag_race_stops_without_overwriting(self):
         plan = self.update_fixture()
@@ -800,6 +818,298 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaises(pub.PublicationError):
             self.apply_asset(plan)
         self.assertNotIn('thumbnail', [o for o, _ in self.google.operations])
+
+
+    def test_preserved_local_upload_fix_accepts_only_one_trimmed_final_newline(self):
+        self.assertTrue(pub.same_snippet_value('description', 'Line', 'Line\n'))
+        self.assertFalse(pub.same_snippet_value('description', 'Line', 'Line\n\n'))
+        self.assertFalse(pub.same_snippet_value('description', 'Other', 'Line\n'))
+        self.assertFalse(pub.same_snippet_value('title', 'Line', 'Line\n'))
+        self.manifest.update(description='Line\n', hashtags=[])
+        plan = self.prepare()
+        remote = self.google.publication
+        def trimmed(operation, token, args):
+            result = remote(operation, token, args)
+            if operation == 'upload_start':
+                self.google.metadata['snippet']['description'] = 'Line'
+            return result
+        with patch.object(self.google, 'publication', side_effect=trimmed):
+            for _ in range(20):
+                result = self.advance(plan)
+                if result['phase'] == 'complete':
+                    break
+        self.assertEqual(result['phase'], 'complete')
+
+    def test_tags_category_and_languages_edit_and_clear_after_publication(self):
+        self.update_fixture()
+        self.google.final_status['privacyStatus'] = 'public'
+        plan = self.publisher.prepare_update(CHANNEL, VIDEO, tags=['New tag', 'Another'], category_id='22', language='en-US', audio_language='fr')
+        self.assertEqual(plan['review']['parts'], ['snippet'])
+        result = self.apply_update(plan)
+        self.assertEqual(result['phase'], 'complete')
+        self.assertEqual(result['receipt']['verified_metadata']['snippet']['tags'], ['New tag', 'Another'])
+        self.assertEqual(result['receipt']['verified_status'], 'public')
+        clear = self.publisher.prepare_update(CHANNEL, VIDEO, tags=[])
+        self.assertEqual(self.apply_update(clear)['receipt']['verified_metadata']['snippet']['tags'], [])
+
+    def test_extended_edits_include_only_changed_parts_and_preserve_unrequested_fields(self):
+        self.update_fixture()
+        self.google.metadata['recordingDetails'] = {'recordingDate': '2020-01-02T00:00:00Z'}
+        plan = self.publisher.prepare_update(CHANNEL, VIDEO, tags=['Reviewed tag'], privacy='unlisted', license='creativeCommon',
+            embeddable=True, public_stats_viewable=True, made_for_kids=True, paid_promotion=True,
+            language='en-US', audio_language='fr', recording_date='2025-02-03T05:30:00+05:30',
+            localizations={'fr': {'title': 'Titre', 'description': 'Description'}})
+        result = self.apply_update(plan)
+        self.assertEqual(result['phase'], 'complete')
+        self.assertEqual(result['receipt']['verified_status'], 'unlisted')
+        self.assertEqual(self.google.metadata['snippet']['title'], 'Original title')
+        self.assertEqual(self.google.metadata['snippet']['description'], 'Original description')
+        self.assertEqual(self.google.metadata['recordingDetails']['recordingDate'], '2025-02-03T00:00:00Z')
+        operation = [args for name, args in self.google.operations if name == 'update_metadata'][0]
+        self.assertEqual(set(operation['metadata']), {'snippet', 'status', 'paidProductPlacementDetails', 'recordingDetails', 'localizations'})
+        self.assertFalse(self.google.final_status['containsSyntheticMedia'])
+
+    def test_status_only_edit_does_not_send_a_snippet_or_reset_settings(self):
+        self.update_fixture()
+        original = copy.deepcopy(self.google.metadata['snippet'])
+        plan = self.publisher.prepare_update(CHANNEL, VIDEO, embeddable=True)
+        self.assertEqual(plan['review']['parts'], ['status'])
+        self.apply_update(plan)
+        operation = [args for name, args in self.google.operations if name == 'update_metadata'][0]
+        self.assertEqual(set(operation['metadata']), {'status'})
+        self.assertEqual(operation['metadata']['status']['privacyStatus'], 'private')
+        self.assertEqual(operation['metadata']['status']['license'], 'youtube')
+        self.assertFalse(operation['metadata']['status']['publicStatsViewable'])
+        self.assertNotIn('containsSyntheticMedia', operation['metadata']['status'])
+        self.assertEqual(self.google.metadata['snippet'], original)
+
+    def test_tags_reject_values_that_google_silently_drops_or_exceeds_limits(self):
+        self.update_fixture()
+        for tags in (['x'], ['tag', 'TAG'], ['a' * 101], ['  '], [1], ['ab' * 50] * 6, 'not an array'):
+            with self.subTest(tags=tags):
+                with self.assertRaises(pub.PublicationError):
+                    self.publisher.prepare_update(CHANNEL, VIDEO, tags=tags)
+        self.assertNotIn('update_snippet', [name for name, _ in self.google.operations])
+
+    def test_new_schema_validates_boolean_array_and_object_arguments(self):
+        self.update_fixture()
+        for fields in ({'embeddable': 1}, {'made_for_kids': 'false'}, {'tags': 'tag'}, {'tags': [False]},
+                       {'localizations': []}, {'category_id': 22}, {'language': ''}, {'recording_date': None}):
+            with self.subTest(fields=fields):
+                with self.assertRaises(yt.SafeError):
+                    yt.tool_call(self.youtube, 'prepare_video_update', {'channel_id': CHANNEL, 'video_id': VIDEO, **fields})
+        plan = yt.tool_call(self.youtube, 'prepare_video_update', {'channel_id': CHANNEL, 'video_id': VIDEO, 'embeddable': True, 'tags': []})
+        self.assertEqual(self.apply_update(plan)['phase'], 'complete')
+
+    def test_nested_localizations_and_metadata_values_are_checked_before_writes(self):
+        self.update_fixture()
+        for fields in ({'localizations': {'fr': {'title': 'Titre'}}}, {'localizations': {'invalid!': {'title': 'Titre', 'description': ''}}},
+                       {'localizations': {'fr': {'title': '<bad>', 'description': ''}}}, {'paid_promotion': 1},
+                       {'embeddable': 1}, {'privacy': 'members'}, {'license': 'invalid'}, {'recording_date': ''}, {'audio_language': ''}):
+            with self.subTest(fields=fields):
+                with self.assertRaises(pub.PublicationError):
+                    self.publisher.prepare_update(CHANNEL, VIDEO, **fields)
+
+    def test_localizations_can_be_cleared_without_touching_other_parts(self):
+        self.update_fixture()
+        self.google.metadata['localizations'] = {'fr': {'title': 'Titre', 'description': 'Ancien'}}
+        plan = self.publisher.prepare_update(CHANNEL, VIDEO, localizations={})
+        self.assertEqual(plan['review']['parts'], ['localizations'])
+        self.assertEqual(self.apply_update(plan)['receipt']['verified_metadata']['localizations'], {})
+
+    def test_scheduler_requires_future_time_zone_private_and_explicit_cancellation(self):
+        self.update_fixture()
+        future = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+        for fields in ({'publish_at': '2020-01-01T00:00:00Z'}, {'publish_at': '2030-01-01T00:00:00'},
+                       {'publish_at': future, 'privacy': 'public'}):
+            with self.assertRaises(pub.PublicationError):
+                self.publisher.prepare_update(CHANNEL, VIDEO, **fields)
+        self.google.final_status['privacyStatus'] = 'public'
+        with self.assertRaises(pub.PublicationError):
+            self.publisher.prepare_update(CHANNEL, VIDEO, publish_at=future, privacy='private')
+        self.google.final_status['privacyStatus'] = 'private'
+        plan = self.publisher.prepare_update(CHANNEL, VIDEO, publish_at=future)
+        self.apply_update(plan)
+        self.assertEqual(self.google.final_status['publishAt'], pub.timestamp(future))
+        cancel = self.publisher.prepare_update(CHANNEL, VIDEO, publish_at='')
+        self.assertEqual(self.apply_update(cancel)['phase'], 'complete')
+        self.assertNotIn('publishAt', self.google.final_status)
+
+    def test_expired_schedule_is_rejected_before_journaling_or_put(self):
+        self.update_fixture()
+        plan = self.publisher.prepare_update(CHANNEL, VIDEO, publish_at=(datetime.now(timezone.utc) + timedelta(days=1)).isoformat())
+        original = pub.timestamp
+        def reject_future(value, *, future=False):
+            if future:
+                raise pub.PublicationError('Schedule is no longer in the future')
+            return original(value)
+        with patch.object(pub, 'timestamp', side_effect=reject_future):
+            with self.assertRaises(pub.PublicationError):
+                self.apply_update(plan)
+        self.assertEqual(self.publisher.read(self.publisher.update_paths(plan['plan_id'])[1])['phase'], 'prepared')
+        self.assertNotIn('update_metadata', [name for name, _ in self.google.operations])
+
+    def test_due_approved_schedule_can_verify_after_a_lost_reply_without_republishing(self):
+        self.update_fixture()
+        plan = self.publisher.prepare_update(CHANNEL, VIDEO, publish_at=(datetime.now(timezone.utc) + timedelta(days=1)).isoformat())
+        self.google.update_reply_lost = True
+        with self.assertRaises(pub.PublicationError):
+            self.apply_update(plan)
+        self.google.final_status.update(privacyStatus='public')
+        self.google.final_status.pop('publishAt')
+        actual_datetime = datetime
+        with patch.object(pub, 'datetime') as clock:
+            clock.fromisoformat.side_effect = actual_datetime.fromisoformat
+            clock.now.return_value = actual_datetime.now(timezone.utc) + timedelta(days=2)
+            self.assertEqual(self.apply_update(plan)['receipt']['verified_status'], 'public')
+        self.assertEqual([name for name, _ in self.google.operations].count('update_metadata'), 1)
+
+    def test_unrequested_extra_metadata_changes_make_previews_stale(self):
+        self.update_fixture()
+        plan = self.publisher.prepare_update(CHANNEL, VIDEO, tags=['Reviewed tag'])
+        self.google.metadata['localizations'] = {'fr': {'title': 'Concurrent', 'description': ''}}
+        with self.assertRaises(pub.PublicationError):
+            self.apply_update(plan)
+        self.assertNotIn('update_snippet', [name for name, _ in self.google.operations])
+
+    def test_extended_metadata_lost_reply_and_repeat_are_read_only(self):
+        self.update_fixture()
+        plan = self.publisher.prepare_update(CHANNEL, VIDEO, embeddable=True, tags=['Reviewed tag'])
+        self.google.update_reply_lost = True
+        with self.assertRaises(pub.PublicationError):
+            self.apply_update(plan)
+        result = self.apply_update(plan)
+        self.assertEqual(result['phase'], 'complete')
+        calls = len(self.google.operations)
+        self.assertEqual(self.apply_update(plan), result)
+        self.assertEqual(len(self.google.operations), calls)
+        self.assertEqual([name for name, _ in self.google.operations].count('update_metadata'), 1)
+
+    def test_extended_etag_race_rejects_write_and_will_not_resend(self):
+        self.update_fixture()
+        plan = self.publisher.prepare_update(CHANNEL, VIDEO, embeddable=True)
+        remote = self.google.publication
+        def raced(operation, token, args):
+            if operation == 'update_metadata':
+                self.google.etag = '"concurrent"'
+            return remote(operation, token, args)
+        with patch.object(self.google, 'publication', side_effect=raced):
+            with self.assertRaisesRegex(pub.PublicationError, '412'):
+                self.apply_update(plan)
+        self.assertEqual(self.apply_update(plan)['phase'], 'verifying')
+        self.assertEqual([name for name, _ in self.google.operations].count('update_metadata'), 1)
+
+    def test_write_only_synthetic_disclosure_requires_a_durable_exact_acknowledgment(self):
+        self.update_fixture()
+        plan = self.publisher.prepare_update(CHANNEL, VIDEO, synthetic_media=True)
+        self.assertNotIn('containsSyntheticMedia', plan['review']['before']['status'])
+        self.assertTrue(plan['review']['verification_limits'])
+        result = self.apply_update(plan)
+        self.assertEqual(result['receipt']['acknowledged_write_only_fields'], {'containsSyntheticMedia': True})
+        self.assertNotIn('containsSyntheticMedia', result['receipt']['verified_metadata']['status'])
+        self.assertEqual(self.apply_update(plan), result)
+        missing_ack = self.publisher.prepare_update(CHANNEL, VIDEO, synthetic_media=False)
+        self.google.update_reply_lost = True
+        with self.assertRaises(pub.PublicationError):
+            self.apply_update(missing_ack)
+        self.assertEqual(self.apply_update(missing_ack)['phase'], 'uncertain')
+        self.assertEqual(self.apply_update(missing_ack)['phase'], 'uncertain')
+        self.assertEqual([name for name, _ in self.google.operations].count('update_metadata'), 2)
+
+    def test_wrong_write_only_acknowledgment_does_not_claim_success(self):
+        self.update_fixture()
+        plan = self.publisher.prepare_update(CHANNEL, VIDEO, synthetic_media=True)
+        remote = self.google.publication
+        def wrong_ack(operation, token, args):
+            result = remote(operation, token, args)
+            if operation == 'update_metadata':
+                result['status']['containsSyntheticMedia'] = False
+            return result
+        with patch.object(self.google, 'publication', side_effect=wrong_ack):
+            self.assertEqual(self.apply_update(plan)['phase'], 'uncertain')
+        self.assertEqual(self.apply_update(plan)['phase'], 'uncertain')
+
+    def test_write_only_acknowledgment_survives_a_failed_followup_read(self):
+        self.update_fixture()
+        plan = self.publisher.prepare_update(CHANNEL, VIDEO, synthetic_media=False, embeddable=True)
+        remote = self.google.publication
+        def failed_read(operation, token, args):
+            wrote = any(name == 'update_metadata' for name, _ in self.google.operations)
+            if operation == 'video_status' and wrote:
+                raise pub.PublicationError('Simulated read failure after a durable write acknowledgment')
+            return remote(operation, token, args)
+        with patch.object(self.google, 'publication', side_effect=failed_read):
+            with self.assertRaises(pub.PublicationError):
+                self.apply_update(plan)
+        result = self.apply_update(plan)
+        self.assertEqual(result['phase'], 'complete')
+        self.assertEqual(result['receipt']['acknowledged_write_only_fields'], {'containsSyntheticMedia': False})
+        self.assertEqual([name for name, _ in self.google.operations].count('update_metadata'), 1)
+
+    def test_extended_transport_uses_exact_parts_conditional_put_and_rejects_unknown_parts(self):
+        self.update_fixture()
+        plan = self.publisher.prepare_update(CHANNEL, VIDEO, embeddable=True, tags=['Reviewed tag'])
+        metadata = {part: plan['review']['after'][part] for part in plan['review']['parts']}
+        response = Mock(status=200)
+        response.read.return_value = b'{"id":"vvvvvvvvvvv"}'
+        connection = Mock()
+        connection.getresponse.return_value = response
+        args = {'video_id': VIDEO, 'metadata': metadata, 'etag': '"version-1"'}
+        pub.handle_request('update_metadata', 'FAKE', args, self.uploads, lambda: connection)
+        request = connection.request.call_args
+        self.assertEqual(request.args, ('PUT', '/youtube/v3/videos?part=snippet%2Cstatus'))
+        self.assertEqual(request.kwargs['headers']['If-Match'], '"version-1"')
+        self.assertEqual(set(json.loads(request.kwargs['body'])), {'id', 'snippet', 'status'})
+        for invalid in ({'statistics': {}}, {'brandPartner': {}}, {'status': {'privacyStatus': 'private'}},
+                        {'status': {**metadata['status'], 'uploadStatus': 'processed'}}):
+            with self.assertRaises(pub.PublicationError):
+                pub.validate_request('update_metadata', 'FAKE', {**args, 'metadata': invalid})
+
+    def test_legacy_title_description_plans_still_resume(self):
+        plan = self.update_fixture()
+        old = copy.deepcopy(plan['review'])
+        for key in ('format', 'parts', 'verification_limits'):
+            old.pop(key)
+        for label in ('before', 'after'):
+            old[label] = {part: old[label][part] for part in ('snippet', 'status')}
+            old[label]['status']['containsSyntheticMedia'] = False
+        binding = pub.hashlib.sha256(json.dumps(old, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        plan_id = pub.hashlib.sha256(('video-update\n' + binding).encode()).hexdigest()
+        paths = self.publisher.update_paths(plan_id)
+        self.publisher.write(paths[0], {'review': old, 'confirmation_hash': binding})
+        self.publisher.write(paths[1], {'phase': 'prepared'})
+        result = self.publisher.apply_update(CHANNEL, plan_id, binding)
+        self.assertEqual(result['phase'], 'complete')
+        self.assertEqual(result['receipt']['title'], 'Updated title')
+
+    def test_default_localization_readback_does_not_add_a_write_part_for_title_edits(self):
+        self.update_fixture()
+        self.google.echo_default_localization = True
+        plan = self.publisher.prepare_update(CHANNEL, VIDEO, title='New main title')
+        self.assertEqual(plan['review']['parts'], ['snippet'])
+        self.assertEqual(self.apply_update(plan)['phase'], 'complete')
+        self.assertNotIn('update_metadata', [name for name, _ in self.google.operations])
+
+    def test_localizations_compare_translations_exactly_and_report_derived_default_alias(self):
+        self.update_fixture()
+        self.google.echo_default_localization = True
+        translated = {'fr': {'title': 'Titre', 'description': 'Description'}}
+        plan = self.publisher.prepare_update(CHANNEL, VIDEO, language='en-US', localizations=translated)
+        result = self.apply_update(plan)
+        self.assertEqual(result['phase'], 'complete')
+        self.assertEqual(result['receipt']['server_added_localizations'], {'en-US': {'title': 'Original title', 'description': 'Original description'}})
+        cleared = self.publisher.prepare_update(CHANNEL, VIDEO, localizations={})
+        self.assertEqual(self.apply_update(cleared)['phase'], 'complete')
+        self.assertEqual(self.google.metadata['localizations'], {})
+        expected = plan['review']['after']
+        wrong = copy.deepcopy(expected)
+        wrong['localizations']['fr']['title'] = 'Unexpected translation'
+        self.assertFalse(pub.same_metadata_snapshot(wrong, expected))
+
+    def test_default_localization_cannot_override_main_text_without_approval(self):
+        self.update_fixture()
+        with self.assertRaises(pub.PublicationError):
+            self.publisher.prepare_update(CHANNEL, VIDEO, localizations={'en': {'title': 'Unapproved main change', 'description': ''}})
 
 
 if __name__ == '__main__':
