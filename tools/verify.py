@@ -33,6 +33,11 @@ def main():
     verify_manifest(ROOT, 'SOURCE_SHA256SUMS')
     verify_manifest(PLUGIN, 'SHA256SUMS')
     verify_manifest(SKILL / 'assets/connector', 'SHA256SUMS')
+    license_text = (ROOT / 'LICENSE').read_bytes()
+    assert license_text == (PLUGIN / 'LICENSE').read_bytes(), 'Plugin license differs from repository license.'
+    assert license_text.startswith(b'MIT License\n\nCopyright (c) 2026 Adovo Innovations Pvt Ltd\n')
+    upstream = SKILL / 'assets/connector/upstream/youtube-kit-c9f6673/LICENSE'
+    assert hashlib.sha256(upstream.read_bytes()).hexdigest() == 'eddbae9655bacfc7dbc216f9e67b66e99024b1aa307faf053d392639c8b7ae4a', 'Upstream license changed.'
     for folder in (SKILL / 'assets/connector', SKILL / 'tests', ROOT / 'tools'):
         subprocess.run([sys.executable, '-I', '-B', '-m', 'unittest', 'discover', '-s', str(folder), '-p', 'test_*.py'], check=True)
     print('Exact source export and all test suites verified. No Google requests or sign-in were performed.')

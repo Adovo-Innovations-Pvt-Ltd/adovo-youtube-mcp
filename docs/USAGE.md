@@ -1,5 +1,8 @@
 # Upgrade and use v1.6.4
 
+The source and bundled plugin are open source under the [MIT License](../LICENSE).
+Third-party notices remain included with the connector.
+
 Use macOS, an existing Python 3.11+ runtime, and a local MCP/plugin host. This
 package fetches no dependencies. See the [release notes](../CHANGELOG.md) for
 changes and the [README](../README.md#install-from-this-source-checkout) for

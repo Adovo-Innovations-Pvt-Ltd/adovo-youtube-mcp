@@ -2,6 +2,9 @@
 
 ## 1.6.4 — 2026-12-06
 
+- Releases Adovo's original code and documentation under the MIT License, with
+  copyright held by Adovo Innovations Pvt Ltd. Both the repository and plugin
+  package include the license; the upstream MIT copyright notice is retained.
 - Fixes newly added channels showing an internal `saved_channel_…` key when
   Codex has fresh Settings data and an older tool inventory. Each row now gets
   its name directly from the current Settings response, including channel names

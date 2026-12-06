@@ -2,6 +2,7 @@
 
 Manage connected YouTube channels from a local MCP host: read channel and video
 data, query Analytics, prepare private uploads, and apply reviewed video edits.
+Open source under the [MIT License](LICENSE).
 
 Version **1.6.4** fixes saved channel names in native Settings when Codex's tool
 inventory is stale. It retains the focused Add channel dialog and thirteen
@@ -150,6 +151,8 @@ as completed by this source publication.
 
 ## Attribution and licensing
 
-Adovo's code has not been assigned a new open-source license by this publication.
-See [NOTICE](NOTICE) and [third-party notices](THIRD_PARTY_NOTICES.md). The existing
-upstream MIT license is preserved with the connector.
+Adovo's original code and accompanying documentation are licensed under the
+[MIT License](LICENSE), copyright 2026 Adovo Innovations Pvt Ltd. The plugin
+package includes the same license. See [NOTICE](NOTICE) and
+[third-party notices](THIRD_PARTY_NOTICES.md). The existing upstream MIT license
+and copyright notice are preserved unchanged with the connector.
