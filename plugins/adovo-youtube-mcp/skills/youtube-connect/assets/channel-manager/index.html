@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>YouTube channels · Adovo</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div><p class="eyebrow">Adovo YouTube MCP</p><h1>YouTube channels</h1></div>
+      <button id="close-manager" class="quiet" type="button">Close manager</button>
+    </header>
+    <p class="intro">Manage the channels saved on this Mac.</p>
+    <section aria-labelledby="channels-heading">
+      <div class="section-heading"><h2 id="channels-heading">Saved channels</h2><div class="actions"><button id="refresh" class="quiet" type="button">Refresh list</button><button id="add" type="button">Add channel</button></div></div>
+      <p id="list-status" role="status" aria-live="polite">Loading saved channels…</p>
+      <ul id="channels" aria-label="Saved YouTube channels"></ul>
+      <p class="footnote">Authorizations stay in the protected local connector. This list shows saved access; it does not run a live Google check.</p>
+    </section>
+    <p id="notice" role="status" aria-live="polite"></p>
+  </main>
+  <dialog id="connect-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-intro">
+    <h2 id="dialog-title">Add a YouTube channel</h2>
+    <p id="dialog-intro">Choose access, select your Google account and YouTube channel, then confirm the channel here.</p>
+    <div id="access-step">
+      <fieldset><legend>Access for this channel</legend>
+        <label class="choice"><input type="radio" name="access" value="read" checked><span><strong>View &amp; Analytics</strong><span>Read channel data, videos and performance reports.</span></span></label>
+        <label class="choice"><input type="radio" name="access" value="manage"><span><strong>Publish &amp; Manage</strong><span>Also prepare uploads and edit supported video fields, thumbnails and captions.</span></span></label>
+      </fieldset>
+      <p id="management-permission" hidden>Google’s permission includes “See, edit, and permanently delete your YouTube videos, ratings, comments and captions.” Adovo exposes no delete tool. Connecting does not authorize a publication or edit.</p>
+      <details><summary>What is sent to Google</summary><p>Sign-in opens at <code>accounts.google.com</code>. OAuth app credentials, authorization codes and tokens go only to <code>oauth2.googleapis.com</code>. Channel identity requests and access tokens go to <code>www.googleapis.com</code>. Nothing is sent until you continue.</p></details>
+    </div>
+    <div id="progress-step" hidden><p id="connection-status" role="status" aria-live="polite"></p><button id="reopen" class="quiet" type="button" hidden>Open Google again</button></div>
+    <div id="preview-step" hidden><h3>Confirm this channel</h3><dl><dt>Channel</dt><dd id="preview-title"></dd><dt>Channel ID</dt><dd id="preview-id" class="mono"></dd><dt>Access</dt><dd id="preview-access"></dd></dl><p id="upgrade-message" hidden>This upgrades the saved read-only authorization to Publish &amp; Manage after you confirm.</p></div>
+    <p id="dialog-error" role="alert"></p>
+    <div class="dialog-actions"><button id="cancel" class="quiet" type="button">Cancel</button><button id="continue" type="button">Continue with Google</button><button id="save" type="button" hidden>Save channel</button></div>
+  </dialog>
+</body>
+</html>

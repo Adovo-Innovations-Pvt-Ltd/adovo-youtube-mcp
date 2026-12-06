@@ -2,6 +2,7 @@
 """Local multi-channel YouTube MCP with reviewed publication plans; standard library only."""
 import argparse
 import base64
+import fcntl
 from datetime import date, datetime, timezone
 import hashlib
 import hmac
@@ -21,7 +22,7 @@ import tempfile
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-VERSION = "1.5.3"
+VERSION = "1.6.0"
 ROOT = Path(__file__).resolve().parent
 PRIVATE = ROOT / ".private"
 _publication_spec = importlib.util.spec_from_file_location("youtube_publication", ROOT / "youtube_publication.py")
@@ -481,20 +482,49 @@ def confirm_connections(client, token, channels, json_events=False):
     if json_events:
         print(json.dumps({"event": "confirm_channels", "channels": previews,
                           "publishing_authorized": PUB.PUBLISH_SCOPE in token["scope"].split()}), flush=True)
-        decision = sys.stdin.readline().strip()
+        decision = sys.stdin.readline(8193).strip()
     else:
         print("\nGoogle returned:")
         for channel in previews:
             print("  %s (%s)" % (channel["title"], channel["channel_id"]))
         decision = input("Save these channel connections locally? Type CONNECT: ").strip()
+    expected = None
+    if decision.startswith('{'):
+        try:
+            approval = json.loads(decision)
+        except ValueError:
+            raise SafeError("Invalid channel confirmation; nothing was saved.") from None
+        if (len(decision) > 8192 or not isinstance(approval, dict) or set(approval) != {'action', 'expected'} or
+                approval['action'] != 'CONNECT' or not isinstance(approval['expected'], dict) or
+                set(approval['expected']) != {channel['channel_id'] for channel in previews}):
+            raise SafeError("Invalid channel confirmation; nothing was saved.")
+        expected = approval['expected']
+        decision = 'CONNECT'
     if decision != "CONNECT":
         raise SafeError("Connection was not saved. You can revoke the Google grant in your Google Account.")
-    for channel in previews:
-        entry = {"title": channel["title"], "authorized_on": datetime.now(timezone.utc).isoformat(),
-                 "scopes": sorted(set(token["scope"].split())), "client_fingerprint": hashlib.sha256(client["client_id"].encode()).hexdigest(),
-                 "access_token": token["access_token"], "refresh_token": token["refresh_token"],
-                 "expires_at": time.time() + int(token["expires_in"])}
-        private_write(connection_path(channel["channel_id"]), entry)
+    # Coordinate the preview check with every connection writer, including legacy chat confirmation.
+    fd = os.open(PRIVATE / '.channel-save.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'rb+') as lock:
+        info = os.fstat(lock.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise SafeError("Channel confirmation lock must be a protected local file.")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if expected is not None:
+            for channel in previews:
+                path = connection_path(channel['channel_id'])
+                current = private_read(path) if path.exists() or path.is_symlink() else None
+                actual = None if current is None else {
+                    'channel_id': channel['channel_id'], 'title': current['title'],
+                    'authorized_on': current.get('authorized_on'),
+                    'publishing_authorized': PUB.PUBLISH_SCOPE in current.get('scopes', [])}
+                if actual != expected[channel['channel_id']]:
+                    raise SafeError("Saved authorization changed after preview. Nothing was overwritten; cancel and review a new connection.")
+        for channel in previews:
+            entry = {"title": channel["title"], "authorized_on": datetime.now(timezone.utc).isoformat(),
+                     "scopes": sorted(set(token["scope"].split())), "client_fingerprint": hashlib.sha256(client["client_id"].encode()).hexdigest(),
+                     "access_token": token["access_token"], "refresh_token": token["refresh_token"],
+                     "expires_at": time.time() + int(token["expires_in"])}
+            private_write(connection_path(channel["channel_id"]), entry)
     if json_events:
         print(json.dumps({"event": "connected", "channels": previews}), flush=True)
     else:
@@ -520,7 +550,7 @@ def authorize(google, publishing=False, json_events=False):
                 if self.headers.get("Host") != "127.0.0.1:%s" % self.server.server_port:
                     raise SafeError("Unexpected callback host.")
                 outcome["code"] = callback_values(self.path, state)
-                message, status = b"Authorization received. Close this tab and return to your YouTube setup chat to confirm the channel.", 200
+                message, status = b"Authorization received. Close this tab and return to the channel manager or setup chat that started this connection to confirm the channel.", 200
             except SafeError:
                 message, status = b"Authorization callback rejected. Return to your YouTube setup and retry.", 400
             self.send_response(status)

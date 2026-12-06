@@ -3,7 +3,7 @@
 Manage connected YouTube channels from a local MCP host: read channel and video
 data, query Analytics, prepare private uploads, and apply reviewed video edits.
 
-Version **1.5.3** provides thirteen tools. The runtime uses Python's standard
+Version **1.6.3** adds a focused Add channel dialog to native channel settings alongside thirteen channel/video tools. The runtime uses Python's standard
 library and requires **macOS with Python 3.11 or later**. It does not download
 dependencies or start Google sign-in during installation.
 
@@ -19,13 +19,17 @@ Publication and edits require an exact prepared plan and explicit approval for
 the selected channel, assets, metadata and Google destination. Connecting a
 channel does not authorize uploads. There is no delete tool.
 
-See the [v1.5.3 release notes](CHANGELOG.md#153--2026-12-06) and the
+See the [v1.6.3 release notes](CHANGELOG.md#163--2026-12-06) and the
 [upgrade and usage guide](docs/USAGE.md) for installation updates, examples,
 supported fields and verification limits.
 
-v1.5.3 fixes manual preparation with `install --allow-unconfigured` before an
-OAuth app has been provisioned. It also recognizes the exact reviewed v1.5.2
-runtime during upgrade and preserves local configuration, grants and saved work.
+Open **Plugins → Adovo YouTube MCP → Settings** in Codex. Saved channel names,
+IDs and access levels appear as native rows on the plugin page. **Add channel**
+opens a dialog inside Codex for access choice and channel confirmation. Google
+account/channel selection opens in the system browser only after Continue with
+Google. Existing authorizations are reused. See the [channel manager guide](docs/CHANNEL_MANAGER.md).
+The installer accepts the reviewed v1.5.2 and v1.5.3 runtimes while preserving
+local configuration, grants and saved work.
 
 ## Install from this source checkout
 
@@ -37,8 +41,16 @@ codex plugin marketplace add .
 codex plugin add adovo-youtube-mcp@adovo-youtube
 ```
 
-The plugin starts its contained local stdio MCP. Ask it to check local setup.
-Google sign-in starts only after an explicit request to connect a channel.
+For desktop builds whose portable loader shows Skills but no bundled MCP server,
+use the [local compatibility-package procedure](docs/CHANNEL_MANAGER.md#desktop-compatibility-package).
+It builds native-compatible metadata and explicit local startup paths. Keep that
+generated package outside the source checkout; its paths are specific to the Mac
+where it was built. The builder copies no OAuth credentials or saved channel data.
+
+The plugin starts its local stdio settings adapter around the contained connector.
+Setup checks the installation; the channel controls live in the plugin page.
+Opening settings or its Add channel dialog does not start Google sign-in;
+**Continue with Google** does.
 
 **OAuth app credentials are intentionally excluded from this repository.** An
 existing configured installation can reuse its protected configuration and grants.
@@ -58,9 +70,10 @@ locally before channel connection:
    See the [placeholder format](plugins/adovo-youtube-mcp/skills/youtube-connect/assets/google-desktop-client.example.json).
    Do not overwrite an already configured installation's client or grants.
 
-3. Ask to connect the intended channel. Choose View & Analytics or Publish &
-   Manage, complete consent in Google's system-browser flow, then confirm the
-   exact returned channel. Multiple channels can be connected in the same chat.
+3. Open the plugin page's Settings section, then choose **Add channel**. Choose View &
+   Analytics or Publish & Manage, continue to Google's system-browser flow,
+   then return to the manager and confirm the exact channel. Repeat to add more.
+   Chat-guided connection remains available.
 
 Do not paste OAuth credentials or tokens into chat or commit them to Git. An
 example JSON is not a working client. OAuth app provisioning and Google scope
@@ -93,11 +106,22 @@ Run the fake-only checks with an existing Python 3.11+ runtime:
 python3 -I -B tools/verify.py
 ```
 
-The suite verifies the exported file manifests and runs **111 offline tests**
-(95 connector/publication/update tests and 16 installer tests).
+The suite verifies the exported file manifests and runs **142 offline tests**
+(95 connector/publication/update, 16 installer, 16 manager, 12 native-settings and 3 package-builder tests).
 Tests use fake files, identities, grants and provider responses; they do not
 exercise Google or start sign-in. Use your required offline execution wrapper
 when your environment has one.
+
+An additional development check uses an existing Node runtime, without downloads:
+
+```sh
+node plugins/adovo-youtube-mcp/skills/youtube-connect/tests/native_ui.cjs
+```
+
+It exercises the MCP Apps bridge and dialog logic with a fake host and DOM. It
+does not assert browser layout or live Google consent. The v1.6.3 package retains
+the v1.6.0 connector payload unchanged; the new settings code lives in the plugin
+adapter and reuses existing protected authorizations.
 
 Metadata updates preserve unrequested supported fields, write only changed API
 parts, and use ownership, snapshot and ETag checks. Supported edits now include

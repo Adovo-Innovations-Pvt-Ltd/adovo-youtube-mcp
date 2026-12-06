@@ -1,0 +1,32 @@
+def confirm_connections(client, token, channels, json_events=False):
+    previews = []
+    for channel in channels:
+        channel_id, title = channel.get("id"), channel.get("snippet", {}).get("title")
+        if not isinstance(channel_id, str) or not CHANNEL_ID.fullmatch(channel_id) or not isinstance(title, str) or len(title) > 512:
+            raise SafeError("Google returned an invalid channel identity. Nothing was saved.")
+        previews.append({"channel_id": channel_id, "title": title})
+    if not previews:
+        raise SafeError("No YouTube channel was returned for this authorization. Check channel ownership or Brand Account selection.")
+    if json_events:
+        print(json.dumps({"event": "confirm_channels", "channels": previews,
+                          "publishing_authorized": PUB.PUBLISH_SCOPE in token["scope"].split()}), flush=True)
+        decision = sys.stdin.readline().strip()
+    else:
+        print("\nGoogle returned:")
+        for channel in previews:
+            print("  %s (%s)" % (channel["title"], channel["channel_id"]))
+        decision = input("Save these channel connections locally? Type CONNECT: ").strip()
+    if decision != "CONNECT":
+        raise SafeError("Connection was not saved. You can revoke the Google grant in your Google Account.")
+    for channel in previews:
+        entry = {"title": channel["title"], "authorized_on": datetime.now(timezone.utc).isoformat(),
+                 "scopes": sorted(set(token["scope"].split())), "client_fingerprint": hashlib.sha256(client["client_id"].encode()).hexdigest(),
+                 "access_token": token["access_token"], "refresh_token": token["refresh_token"],
+                 "expires_at": time.time() + int(token["expires_in"])}
+        private_write(connection_path(channel["channel_id"]), entry)
+    if json_events:
+        print(json.dumps({"event": "connected", "channels": previews}), flush=True)
+    else:
+        print("Saved. Run authorize again to connect another channel or Google account.")
+
+

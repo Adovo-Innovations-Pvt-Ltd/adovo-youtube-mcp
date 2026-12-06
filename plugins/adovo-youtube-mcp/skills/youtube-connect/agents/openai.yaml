@@ -1,4 +1,4 @@
 interface:
   display_name: "Adovo YouTube setup"
-  short_description: "Guided YouTube connections across Google accounts"
-  default_prompt: "Use $youtube-connect to check setup, then guide my requested channel connections with access choice and Add another channel or Done; wait for my request before Google sign-in."
+  short_description: "Set up native YouTube channel settings"
+  default_prompt: "Use $youtube-connect to check local setup and help me use Adovo's channel settings inside Codex. Google consent starts only after I choose Continue with Google."

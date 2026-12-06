@@ -33,9 +33,9 @@ def main():
     verify_manifest(ROOT, 'SOURCE_SHA256SUMS')
     verify_manifest(PLUGIN, 'SHA256SUMS')
     verify_manifest(SKILL / 'assets/connector', 'SHA256SUMS')
-    for folder in (SKILL / 'assets/connector', SKILL / 'tests'):
+    for folder in (SKILL / 'assets/connector', SKILL / 'tests', ROOT / 'tools'):
         subprocess.run([sys.executable, '-I', '-B', '-m', 'unittest', 'discover', '-s', str(folder), '-p', 'test_*.py'], check=True)
-    print('Exact source export and both test suites verified. No Google requests or sign-in were performed.')
+    print('Exact source export and all test suites verified. No Google requests or sign-in were performed.')
 
 
 if __name__ == '__main__':

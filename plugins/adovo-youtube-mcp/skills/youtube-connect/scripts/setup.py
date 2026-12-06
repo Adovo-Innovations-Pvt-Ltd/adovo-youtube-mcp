@@ -2,6 +2,7 @@
 import argparse
 from copy import deepcopy
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,14 @@ SKILL = Path(__file__).resolve().parent.parent
 PAYLOAD = SKILL / "assets" / "connector"
 CORE = {"launch.py", "youtube_mcp.py", "google_broker.py", "youtube_publication.py", "test_youtube_mcp.py", "test_publication.py"}
 TOOLS = ["list_connections", "get_channel", "list_videos", "get_video_details", "get_analytics", "prepare_publication", "publish_publication", "get_publication_status", "prepare_video_update", "apply_video_update", "get_video_captions", "prepare_video_asset_update", "apply_video_asset_update"]
+PREVIOUS_153 = {
+    "google_broker.py": "03b4842e798889eea6936f2256dd10f369b65810a9a8a10312824d7ca5f48e54",
+    "launch.py": "e3a9a66a55c43219ec302bea2b12d45ec3b3fa6fba6b546783b6c42509537500",
+    "test_publication.py": "bd349c8acfb465f9ef3bbccb3f88a4218f9bd38051830c57a57e4c30f09719c5",
+    "test_youtube_mcp.py": "d3c4eb5d8c2b59e6dc36fc299c41ca2809e1cc689f7c3ea1e1b079d95ce7716e",
+    "youtube_mcp.py": "80cab2de1f35b37fd6381db7e57e95cb58c07d204baa44162ee41ae0a5329ca3",
+    "youtube_publication.py": "b52231a326a0312deee7bf71bd146faeda433bd07de2a10476d049981b9d41f6"
+}
 PREVIOUS_152 = {
     "google_broker.py": "03b4842e798889eea6936f2256dd10f369b65810a9a8a10312824d7ca5f48e54",
     "launch.py": "e3a9a66a55c43219ec302bea2b12d45ec3b3fa6fba6b546783b6c42509537500",
@@ -141,7 +150,7 @@ def install_root(home, config):
     if entry is None:
         root = home / "Library" / "Application Support" / "Adovo YouTube MCP"
         if root.exists():
-            require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_152, PREVIOUS_MERGED_FIELDS, PREVIOUS_LOCAL, PREVIOUS_FIELDS, PREVIOUS_ASSETS, PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "An unrecognized connector already occupies the installation folder.")
+            require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_153, PREVIOUS_152, PREVIOUS_MERGED_FIELDS, PREVIOUS_LOCAL, PREVIOUS_FIELDS, PREVIOUS_ASSETS, PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "An unrecognized connector already occupies the installation folder.")
     else:
         require(isinstance(entry, dict), "Existing youtube_local configuration is not a table.")
         args = entry.get("args", [])
@@ -151,7 +160,7 @@ def install_root(home, config):
         require(launch.is_absolute() and launch.name == "launch.py", "Expected an absolute reviewed launcher path.")
         root = launch.parent
         safe_directories(root, home)
-        require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_152, PREVIOUS_MERGED_FIELDS, PREVIOUS_LOCAL, PREVIOUS_FIELDS, PREVIOUS_ASSETS, PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "Existing connector source needs review before updating.")
+        require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_153, PREVIOUS_152, PREVIOUS_MERGED_FIELDS, PREVIOUS_LOCAL, PREVIOUS_FIELDS, PREVIOUS_ASSETS, PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "Existing connector source needs review before updating.")
     safe_directories(root, home)
     return root
 
@@ -312,9 +321,20 @@ def rpc(root, calls, offline=True):
     return output
 
 
+def serve_settings(home, root):
+    spec = importlib.util.spec_from_file_location('native_settings_mcp', SKILL / 'scripts/settings_mcp.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        module.run(home, root)
+    except module.local.ManagerError as error:
+        raise SetupError(str(error)) from None
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["plan", "install", "connections", "check", "connect", "serve"])
+    parser.add_argument("action", choices=["plan", "install", "connections", "check", "connect", "serve", "manage"])
     parser.add_argument("--home", type=Path, default=Path.home(), help="Isolated home for acceptance tests; otherwise the current user's home.")
     parser.add_argument("--allow-google", action="store_true")
     parser.add_argument("--publishing", action="store_true")
@@ -322,13 +342,16 @@ def main():
     parser.add_argument("--worker", help=argparse.SUPPRESS)
     parser.add_argument("--plugin-managed", action="store_true")
     parser.add_argument("--allow-unconfigured", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--no-browser", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--control-fd", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     require(sys.platform == "darwin" and sys.version_info >= (3, 11), "This build requires macOS and Python 3.11+ available to Codex.")
     require(not args.publishing or args.action == "connect", "Publishing consent is available only through an explicit connection request.")
+    require(args.action == 'manage' or not args.no_browser and args.control_fd is None, 'Manager controls are available only for manage.')
     home = args.home.absolute()
     require(home.exists() and not home.is_symlink() and home.stat().st_uid == os.getuid(), "Use a local home or test directory owned by the current user.")
     hashes(PAYLOAD)
-    managed = args.plugin_managed or (SKILL.parent.parent / "plugin.json").is_file()
+    managed = args.plugin_managed or any((SKILL.parent.parent / name).is_file() for name in ('plugin.json', '.codex-plugin/plugin.json'))
     path, raw, config = configuration(home)
     root = install_root(home, config)
     if args.action == "plan":
@@ -339,7 +362,7 @@ def main():
         require(args.action != "serve" or managed, "MCP bootstrap must be managed by the plugin.")
         if args.action == "serve" and (root / "launch.py").is_file() and hashes(root) == hashes(PAYLOAD) and \
                 ((root / ".private/client_secret.json").exists() or not (SKILL / "assets/google-desktop-client.json").exists()):
-            os.execve(sys.executable, [sys.executable, "-I", "-B", str(root / "launch.py"), "serve"], {"PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"})
+            return serve_settings(home, root)
         if args.worker:
             require(re.fullmatch(r"[a-f0-9]{24}", args.worker), "Invalid setup transaction.")
             print(json.dumps(install(home, args.worker, managed, args.allow_unconfigured)))
@@ -356,10 +379,19 @@ def main():
                 if args.action == "install":
                     return result.returncode
                 require(result.returncode == 0, "The plugin's local server preparation failed safely.")
-            os.execve(sys.executable, [sys.executable, "-I", "-B", str(root / "launch.py"), "serve"], {"PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"})
+            return serve_settings(home, root)
     else:
         require((root / "launch.py").is_file(), "Install the local connector before connecting an account.")
-        if args.action == "connect":
+        if args.action == 'manage':
+            require(hashes(root) == hashes(PAYLOAD), 'Update the connector before opening the channel manager.')
+            spec = importlib.util.spec_from_file_location('adovo_channel_manager', SKILL / 'scripts/channel_manager.py')
+            manager = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(manager)
+            try:
+                manager.run(home, root, open_window=not args.no_browser, control_fd=args.control_fd)
+            except manager.ManagerError as error:
+                raise SetupError(str(error)) from None
+        elif args.action == "connect":
             require(args.allow_google, "Connect requires an explicit user request and --allow-google. Setup never starts sign-in.")
             require(hashes(root) == hashes(PAYLOAD), "Update the local connector before using chat-based connection setup.")
             command = [sys.executable, "-I", "-B", str(root / "launch.py"), "authorize", "--allow-google", "--json-events"]

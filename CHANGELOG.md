@@ -1,5 +1,134 @@
 # Changelog
 
+## 1.6.3 — 2026-12-06
+
+Brings saved channel settings and Add channel into the Adovo plugin page in
+Codex. This public release includes the native-settings work from the local
+v1.6.0–v1.6.2 builds and the simplified v1.6.3 connection view.
+
+### Added since v1.5.3
+
+- Native Settings lists saved channel names, IDs and access levels. These local
+  reads do not contact Google or expose tokens. Channel details are read-only.
+- Add channel opens one focused view inside Codex. Choose View & Analytics or
+  Publish & Manage, review connection details, continue to Google in the system
+  browser, then confirm the exact returned channel before saving.
+- Existing authorizations are reused. Duplicate/same-or-weaker connections keep
+  the existing grant. Explicit read-to-management upgrades require confirmation;
+  a conditional save and file lock reject identities changed since preview.
+- An offline compatibility builder supports desktop loaders that do not discover
+  the portable MCP declaration or expand plugin-root placeholders. It creates
+  a new local package with explicit paths, without copying credentials or grants.
+
+### Improved
+
+- Replaces the embedded manager page and nested dialog with one focused add flow.
+  The native dialog no longer fetches or repeats the saved channel list.
+- Adds roomier spacing, refined system typography, responsive access choices and
+  light/dark styling. Fonts and UI assets remain bundled or local.
+- Preserves explicit Google consent, access disclosure and exact channel
+  confirmation. Saved authorizations and connector runtime require no migration.
+- Keeps the optional standalone channel-manager page available.
+
+### Installation and compatibility
+
+Download and extract the source ZIP. Follow [upgrading and usage](docs/USAGE.md)
+and the [desktop compatibility procedure](docs/CHANNEL_MANAGER.md#desktop-compatibility-package).
+Generated compatibility packages contain local absolute paths and must be built
+on the destination Mac; the public source ZIP contains no machine-specific setup.
+Keep the same marketplace/plugin identity when updating an existing installation.
+
+The thirteen channel/video tools and their write approvals are retained. Native
+settings helpers are app-only. The plugin is v1.6.3; its contained connector
+payload remains v1.6.0. Recognized v1.5.2/v1.5.3 runtime upgrades preserve local
+configuration, grants, uploads and plans. No new Google scopes, dependencies or
+provider destinations are introduced. Fresh installations still need a privately
+provisioned Desktop OAuth app. Opening the dialog does not start sign-in.
+
+### Validation
+
+- All 142 offline Python tests passed, plus the fake-host JavaScript flow check.
+- The new dialog passed 19 local Chromium layout checks across light/dark themes,
+  320/420/600-pixel widths and 200% text, with zero page errors or external requests.
+  Fake-host checks cover access, disclosure, preview, save, recovery and keyboard use.
+- Installed native settings returned the same saved identities and access levels.
+  A local before/after check preserved authorizations, private files, uploads and
+  unrelated settings. No Google consent, token refresh or video write was needed.
+
+These checks do not claim a new live Google connection, Google approval or a
+public plugin-directory listing. The ZIP excludes credentials, grants, private
+media, reports and operational state.
+
+## 1.6.2 — local development build
+
+Fixes loading the native settings adapter on the tested desktop build's local
+plugin loader. That loader recognized v1.6.1's skill but reported no MCP servers;
+it also did not expand the plugin-root placeholders used for startup.
+
+- Adds an offline `tools/build_local_plugin.py` builder for a new local package
+  directory. It emits the full compatibility manifest and an explicit local
+  stdio startup command, retaining the source's reviewed file set.
+- The generated package is specific to its local path and Python runtime. It
+  contains no credentials, grants or uploads and is kept outside this source
+  checkout. Point the existing local marketplace entry at that package.
+- Setup recognizes the compatibility layout as plugin-managed. Native settings
+  read their version from either supported manifest layout. The six connector
+  source files and existing authorizations remain unchanged.
+- All 142 offline Python tests pass, including builder preservation, source
+  integrity and overwrite rejection checks. Native dialog logic also passes its
+  fake-host JavaScript check.
+
+See the [desktop compatibility procedure](docs/CHANNEL_MANAGER.md#desktop-compatibility-package).
+
+## 1.6.1 — local development build
+
+Moves channel management into the plugin page in Codex using the documented
+`openai/settings` extension. See the [native settings guide](docs/CHANNEL_MANAGER.md).
+
+- Native rows show saved channel names, IDs and access levels. Channel buttons
+  show saved details without a Google health check. No editable grant fields
+  are exposed; the settings update handler rejects authorization edits.
+- Add channel opens an MCP App dialog inside Codex. The dialog reuses access
+  selection, explicit Google consent, exact channel confirmation, cancellation,
+  duplicate protection and confirmed read-to-management upgrades. Google sign-in
+  itself still uses the system browser.
+- A local stdio adapter advertises the capability and serves the bundled UI as
+  an MCP resource. UI traffic uses the host bridge with no external UI domains.
+  The thirteen existing channel/video tools and contained connector are preserved;
+  native settings/action tools are marked app-only.
+- The connector's six runtime source files, OAuth client, scopes, grants and
+  publication state need no changes for this adapter. Standalone browser manager
+  use remains an explicit optional command; Setup no longer opens it by default.
+- All 139 offline Python tests and a fake-host JavaScript dialog check pass.
+  Isolated native stdio checks cover fresh/unconfigured and fake-configured homes,
+  preserving all runtime/private bytes. Live Google consent is not claimed.
+
+After a channel is saved, reopen the plugin page to refresh its native rows. This
+uses product-specific settings, not the host-managed account-card integration.
+
+## 1.6.0 — local development build
+
+Adds a local channel-manager page, launched by the plugin's Setup skill or
+`setup.py manage`. It lists saved channel names, IDs and access levels and offers
+Add channel → access choice → system-browser Google consent → exact channel
+confirmation. See the [manager guide](docs/CHANNEL_MANAGER.md).
+
+- Reuses existing saved grants. Duplicate/same-or-weaker connections keep the
+  existing authorization; read-only to management upgrades require confirmation.
+- Conditional saves and a local file lock reject a changed saved identity before
+  replacing a grant. Cancel and uncertain results never automatically retry.
+- Separates the loopback HTTP UI from credentials and OAuth workers. The UI
+  sandbox denies connector reads, outbound networking and child processes.
+  API requests require a session capability, exact Host and same-origin POSTs.
+- Supports exact reviewed v1.5.3 and v1.5.2 runtime upgrades while retaining
+  local configuration, grants, uploads and plans. No new dependencies, Google
+  scopes, provider destinations or MCP tools are added.
+- All **127 offline tests** pass: 95 connector/publication/update, 16 installer
+  and 16 manager tests. They use fake data and do not exercise Google consent.
+
+This is a separate local browser page, not Codex's native account-card UI.
+Fresh installs still need a privately provisioned Desktop OAuth app.
+
 ## 1.5.3 — 2026-12-06
 
 Fixes the manual fresh-install preparation command documented in v1.5.2.

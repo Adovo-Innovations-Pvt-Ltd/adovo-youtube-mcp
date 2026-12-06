@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "adovo-youtube-mcp",
-  "version": "1.5.3",
+  "version": "1.6.3",
   "description": "YouTube channel tools, publication and Google connection onboarding in one local package.",
   "author": {"name": "Adovo", "url": "https://www.adovo.ai"},
   "homepage": "https://www.adovo.ai/youtube-local-mcp",
@@ -19,7 +19,7 @@
         "websiteURL": "https://www.adovo.ai/youtube-local-mcp",
         "privacyPolicyURL": "https://www.adovo.ai/youtube-local-mcp/privacy",
         "termsOfServiceURL": "https://www.adovo.ai/terms-of-service",
-        "defaultPrompt": ["Show my connected YouTube channels", "Connect my YouTube account"]
+        "defaultPrompt": ["Manage my YouTube channels", "Show my connected YouTube channels"]
       }
     }
   }

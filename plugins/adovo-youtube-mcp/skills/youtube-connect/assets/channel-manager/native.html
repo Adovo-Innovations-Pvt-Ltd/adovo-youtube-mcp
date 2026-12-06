@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Add channel · Adovo</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body class="native">
+  <main id="connect-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-intro" aria-busy="true">
+    <h1 id="dialog-title">Add channel</h1>
+    <p id="dialog-intro" class="connect-intro">Choose how Adovo can use this YouTube channel.</p>
+    <div id="access-step" hidden>
+      <fieldset><legend class="sr-only">Channel access</legend>
+        <label class="choice"><input type="radio" name="access" value="read" checked><span><strong>View &amp; Analytics</strong><span>Channels, videos and performance reports.</span></span></label>
+        <label class="choice"><input type="radio" name="access" value="manage"><span><strong>Publish &amp; Manage</strong><span>Also upload videos and edit video details.</span></span></label>
+      </fieldset>
+      <p id="management-permission" class="permission" hidden>Google’s permission includes “See, edit, and permanently delete your YouTube videos, ratings, comments and captions.” Adovo has no delete tool. Uploads and edits need separate approval.</p>
+      <details><summary>Connection &amp; privacy details</summary><p>Sign-in opens at <code>accounts.google.com</code>. OAuth app credentials, authorization codes and tokens go to <code>oauth2.googleapis.com</code>. Channel identity requests and access tokens go to <code>www.googleapis.com</code>. Nothing is sent until you continue.</p></details>
+    </div>
+    <div id="progress-step"><p id="connection-status" role="status" aria-live="polite">Checking local setup…</p><button id="reopen" class="quiet" type="button" hidden>Open Google again</button></div>
+    <div id="preview-step" hidden><dl><dt>Channel</dt><dd id="preview-title"></dd><dt>Channel ID</dt><dd id="preview-id" class="mono"></dd><dt>Access</dt><dd id="preview-access"></dd></dl><p id="upgrade-message" hidden>This replaces the channel’s saved read-only access with Publish &amp; Manage.</p></div>
+    <p id="dialog-error" role="alert"></p>
+    <div class="dialog-actions"><button id="cancel" class="quiet" type="button">Cancel</button><button id="retry" type="button" hidden>Try again</button><button id="continue" type="button" hidden>Continue with Google</button><button id="save" type="button" hidden>Save channel</button></div>
+  </main>
+</body>
+</html>

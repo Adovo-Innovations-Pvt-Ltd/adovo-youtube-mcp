@@ -3,6 +3,7 @@ import importlib.util
 from contextlib import redirect_stdout
 import io
 import json
+import re
 import selectors
 import shutil
 from pathlib import Path
@@ -21,9 +22,9 @@ spec.loader.exec_module(setup)
 
 
 class SetupTests(unittest.TestCase):
-    def test_exact_v152_upgrade_preserves_private_state_and_config(self):
-        for registered in (False, True):
-            with self.subTest(registered=registered), tempfile.TemporaryDirectory() as temporary:
+    def test_exact_v152_and_v153_upgrades_preserve_private_state_and_config(self):
+        for registered, legacy in ((registered, legacy) for registered in (False, True) for legacy in ('1.5.2', '1.5.3')):
+            with self.subTest(registered=registered, legacy=legacy), tempfile.TemporaryDirectory() as temporary:
                 home = Path(temporary)
                 config = home / '.codex/config.toml'
                 config.parent.mkdir(mode=0o700)
@@ -37,12 +38,20 @@ class SetupTests(unittest.TestCase):
                     config.write_bytes(setup.edited_config(config.read_bytes(), root, Path(sys.executable)))
                 source = root / 'youtube_mcp.py'
                 current = source.read_bytes()
-                self.assertEqual(current.count(b'VERSION = "1.5.3"'), 1)
-                source.write_bytes(current.replace(b'VERSION = "1.5.3"', b'VERSION = "1.5.2"'))
+                version = re.search(rb'^VERSION = "([0-9.]+)"$', current, re.M)[1].decode()
+                marker = ('VERSION = "' + version + '"').encode()
+                self.assertEqual(current.count(marker), 1)
+                # Reconstruct immutable reviewed legacy source; the exact six-file hashes below must match.
+                start, end = current.index(b'def confirm_connections('), current.index(b'def authorize(')
+                current = current[:start] + (SKILL / 'tests/fixtures/legacy-confirm.py.txt').read_bytes() + current[end:]
+                current = current.replace(b'import fcntl\n', b'').replace(marker, ('VERSION = "' + legacy + '"').encode())
+                current = current.replace(b'Authorization received. Close this tab and return to the channel manager or setup chat that started this connection to confirm the channel.',
+                                          b'Authorization received. Close this tab and return to your YouTube setup chat to confirm the channel.')
+                source.write_bytes(current)
                 (root / 'SHA256SUMS').write_text(''.join(
                     setup.hashlib.sha256((root / name).read_bytes()).hexdigest() + '  ' + name + '\n'
                     for name in sorted(setup.CORE)))
-                self.assertEqual(setup.hashes(root), setup.PREVIOUS_152)
+                self.assertEqual(setup.hashes(root), setup.PREVIOUS_152 if legacy == '1.5.2' else setup.PREVIOUS_153)
                 fixtures = {
                     root / '.private/client_secret.json': b'{"installed":{"client_id":"fake.apps.googleusercontent.com","client_secret":"FAKE_APP"}}',
                     root / '.private' / ('UC' + 'a' * 22 + '.json'): b'{"refresh_token":"FAKE_KEEP"}',

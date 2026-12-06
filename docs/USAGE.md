@@ -1,13 +1,15 @@
-# Upgrade and use v1.5.3
+# Upgrade and use v1.6.3
 
 Use macOS, an existing Python 3.11+ runtime, and a local MCP/plugin host. This
 package fetches no dependencies. See the [release notes](../CHANGELOG.md) for
 changes and the [README](../README.md#install-from-this-source-checkout) for
 fresh-install OAuth provisioning.
 
-v1.5.3 fixes the manual `install --allow-unconfigured` preparation step. It
-retains the v1.5.2 tools and metadata editor. Upgrade the plugin package to get
-the corrected setup helper; reconnecting channels is unnecessary for this fix.
+v1.6.3 simplifies Add channel into one focused view. It retains
+[native channel settings](CHANNEL_MANAGER.md), the desktop compatibility builder,
+and the existing connector and tools. Open Plugins → Adovo YouTube MCP → Settings
+to see saved channels and use Add channel inside Codex.
+Existing compatible authorizations are reused without reconnection.
 
 ## Upgrade an existing installation
 
@@ -49,7 +51,7 @@ code; adding another channel does not require a restart.
 
 After installing, ask: **“Check local setup and list my connected YouTube
 channels.”** Local connections use `list_connections` without contacting Google.
-Confirm the installed plugin manifest shows `1.5.3`; the
+Confirm the installed plugin manifest shows `1.6.3`; the
 `prepare_video_update` schema includes `tags` and the fields below. Online checks
 require authorization for the selected channel and Google destination.
 
