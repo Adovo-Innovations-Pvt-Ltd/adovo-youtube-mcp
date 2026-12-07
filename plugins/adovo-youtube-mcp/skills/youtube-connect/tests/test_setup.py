@@ -94,7 +94,7 @@ class SetupTests(unittest.TestCase):
                 grant = root / '.private' / ('UC' + 'a' * 22 + '.json')
                 setup.write_new(grant, b'{"refresh_token":"FAKE_KEEP"}')
                 before = grant.read_bytes()
-                with patch.object(setup, 'PREVIOUS', previous):
+                with patch.object(setup, 'PREVIOUS_170', previous):
                     setup.install(home, '3' * 24, managed=True)
                 self.assertEqual(grant.read_bytes(), before)
                 self.assertEqual(setup.hashes(root), setup.hashes(setup.PAYLOAD))
@@ -160,7 +160,7 @@ class SetupTests(unittest.TestCase):
                 self.assertFalse(saved[first]["publishing_authorized"])
                 self.assertTrue(saved[second]["publishing_authorized"])
                 self.assertEqual((root / ".private" / (first + ".json")).read_bytes(), original)
-                self.assertEqual(len(rpc("tools/list", {})["tools"]), 16)
+                self.assertEqual(len(rpc("tools/list", {})["tools"]), 20)
                 self.assertIsNone(process.poll())
             finally:
                 selector.close()

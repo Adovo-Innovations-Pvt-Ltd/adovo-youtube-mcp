@@ -35,3 +35,40 @@ cross the broker boundary; arbitrary provider messages, links and metadata do
 not. Studio links are built locally from the validated video ID and are not
 opened automatically. Blocked-plan journals contain the fixed local reason code,
 not provider bodies or credentials. No new host, scope or grant writer is added.
+
+
+The v1.8.0 comment-reader adds only GET /youtube/v3/commentThreads and
+GET /youtube/v3/comments on the existing Google API host. The broker validates
+fixed snippet/plainText queries, exactly one target, bounded page sizes/tokens,
+published-thread filtering and supported ordering/search combinations. It accepts
+no comment writes, API keys, arbitrary fields or URLs. The connector verifies
+token channel identity, video ownership and reply-parent/video association before
+returning selected fields. Existing youtube.force-ssl grants are reused; no
+scope, OAuth flow or grant replacement is added. Read-only grants fail before
+Google access. Comment text and author names remain untrusted data. No image
+links are fetched and comment responses are not written to local state. Normal
+authorized access-token refresh uses the existing constrained route.
+
+Comment error handling considers bounded structured reason identifiers only.
+Fixed local explanations cover comments disabled, missing items, invalid page
+tokens, quota and access failures; provider error messages are never echoed.
+A generic access denial is not treated as proof of disabled comments. Offline
+checks use fake grants and responses inside a deny-network sandbox; this is not
+a live Google integration test or a guarantee of vulnerability-free software.
+
+
+The v1.8.0 approved-reply flow adds one fixed POST /youtube/v3/comments and
+one fixed GET for a saved reply ID through the publication broker. It accepts
+only selected channel/video/thread/parent IDs, bounded reply text and a reviewed
+context hash; no arbitrary body, endpoint, URL or extra field is accepted. The
+broker independently checks token identity, owned video, thread, parent text and
+canReply immediately before posting. No host, OAuth scope, consent flow,
+credential reader or grant replacement is added.
+
+The exact draft and original snapshot are stored in owner-only local plan files.
+Both a per-thread guard and attempted-state journal precede the POST. Completed
+plans use local receipts. Unconfirmed attempts cannot resend and block new drafts
+on that thread; a known reply ID supports reads only. Readback checks parent,
+author channel, ID and exact text. Google moderation/public visibility and edits
+between final check and write cannot be guaranteed. Offline tests use fake
+comments/grants and deny networking; no live reply write is part of this change.

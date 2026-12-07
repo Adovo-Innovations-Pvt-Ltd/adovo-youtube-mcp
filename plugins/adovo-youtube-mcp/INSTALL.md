@@ -1,6 +1,6 @@
 # Adovo YouTube MCP
 
-Install this one desktop plugin package. Version 1.7.0 adds reviewed channel-description/banner updates and explains Studio A/B-test rejections, with sixteen channel/video tools. It retains native Settings and the focused Add channel dialog. It supports macOS with an existing Python 3.11+ runtime and fetches no dependencies. Writes retain their exact preview-and-approval requirements. Desktop builds that do not load the portable MCP declaration use the source repository's tools/build_local_plugin.py to create the compatibility package with explicit local startup paths; the generated package remains local to that Mac.
+Install this one desktop plugin package. Version 1.8.0 adds video-comment reads and previewed, approved replies, with twenty tools. It retains reviewed branding, Studio A/B-test handling, native Settings and the focused Add channel dialog. It supports macOS with an existing Python 3.11+ runtime and fetches no dependencies. Writes retain their exact preview-and-approval requirements. Desktop builds that do not load the portable MCP declaration use the source repository's tools/build_local_plugin.py to create the compatibility package with explicit local startup paths; the generated package remains local to that Mac.
 
 Open **Plugins → Adovo YouTube MCP → Settings** in Codex. Native rows show saved channel names, IDs and access levels without contacting Google. **Add channel** opens a dialog inside Codex. Choose **View & Analytics** or **Publish & Manage**, review the data destinations, then select **Continue with Google**. Choose the Google identity/channel and complete consent in the system browser. Return to the Codex dialog to confirm the exact channel before saving. Google's broader management permission includes permanent deletion; the MCP exposes no delete tool. Credentials and passkeys stay on Google's page.
 
@@ -14,6 +14,14 @@ This source distribution excludes OAuth app credentials and channel data. Existi
 
 The v1.5.3 manual preparation fix forwards an explicitly supplied --allow-unconfigured to the contained installer worker. Preparation creates a runtime without sign-in; local OAuth provisioning remains necessary before channel connection. The exact reviewed v1.5.2 runtime is accepted for in-place upgrade, preserving configuration, grants, pending plans and uploads. Fresh install and repeat-install checks use isolated homes and fake data; this publication does not update the publisher's connected-channel installation.
 
-Validation for 1.7.0: all 174 offline Python tests pass. Fake-only checks cover the new channel-branding operations, A/B errors, native Settings, setup/migration and public-package construction. No live branding write or Google consent is claimed by these checks. No customer grants, media or publication state are packaged. Tokens remain owner-only local plaintext outside the source package. See the root docs/USAGE.md and docs/CHANNEL_MANAGER.md guides for setup and verification limits.
+Validation for 1.8.0: all 210 offline Python tests pass. Fake-only checks cover the new channel-branding operations, A/B errors, native Settings, setup/migration and public-package construction. No live branding write or Google consent is claimed by these checks. No customer grants, media or publication state are packaged. Tokens remain owner-only local plaintext outside the source package. See the root docs/USAGE.md and docs/CHANNEL_MANAGER.md guides for setup and verification limits.
 
 Public documentation: https://developers.openai.com/plugins/build/plugins and https://developers.openai.com/plugins/deploy/desktop-only . The package contains no lifecycle hooks or automatic sign-in actions.
+
+The four comment tools are list_comments,
+list_comment_replies, prepare_comment_reply and publish_comment_reply. Read
+comments and review exact reply drafts before approving a post. They reuse
+existing Publish & Manage access and verify the channel, video and parent.
+No sign-in, moderation, community-post or live-chat support is added. These tools are included in the v1.8.0 source ZIP. See root docs/COMMENTS.md for paging and limits.
+Verification: 210 offline tests, including 14 comment-reader and
+22 comment-reply tests. No live reply write is claimed.

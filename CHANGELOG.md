@@ -1,5 +1,83 @@
 # Changelog
 
+## 1.8.0 — 2026-12-07
+
+Read video comments and prepare exact, approved replies from the same connected
+channel. The public tool catalog grows from sixteen to **twenty tools**.
+
+### Changes
+
+- `list_comments` reads published video-comment threads across one selected
+  channel or one owned video. It returns text, authors, likes, timestamps and
+  reply counts, with 1–100 results per page (default 50). Follow pagination tokens
+  to continue; page counts are not complete totals. Time ordering is the default;
+  relevance requires one video and cannot combine with search terms.
+- `list_comment_replies` verifies the original thread and derives its parent ID
+  before reading a separate page of replies. It does not assume thread/parent
+  IDs are identical or rely on video IDs in reply responses, which omit them.
+  Thread results omit partial embedded replies rather than claiming completeness.
+- `prepare_comment_reply` saves a local preview with the original comment,
+  selected channel/video and exact draft. It posts nothing. Drafts have a local
+  10,000-character limit and require valid Unicode. `publish_comment_reply`
+  posts only after explicit approval covers the target, text and Google destination.
+- Channel identity, video ownership, thread, original text and reply eligibility
+  are checked before posting. The broker independently repeats the target check.
+  Edited originals require a fresh preview and approval. Confirmation hashes bind
+  content; they are not evidence of consent. Comment text is always untrusted data.
+- Per-thread locks, target guards and write-ahead journals prevent resends.
+  Completed plans return saved receipts with no Google call. Lost acknowledgments
+  never resend and block new drafts on that thread. A known reply ID permits
+  read-only recovery; readback must match ID, parent, author channel and exact text.
+- Structured comment-read errors explain disabled comments, unavailable items,
+  invalid page tokens, quota and access failures without exposing provider bodies.
+- Reuses existing Publish & Manage grants without sign-in or scope changes.
+  View & Analytics receives a local explanation before Google comment access.
+  Recognizes reviewed v1.7.0 and the tested local comment/reply builds for upgrades
+  that preserve configuration, grants, staged files and pending plans.
+
+### Upgrade and use
+
+Refresh the existing marketplace/plugin to **v1.8.0**, preserving its plugin identity
+and connector folder. Rebuild a desktop compatibility package from this source
+when that loader needs one. Reload the MCP host so the twenty-tool catalog loads.
+Keep `.private`, uploads, plans, receipts and the configured OAuth client intact;
+compatible saved channels do not need reconnecting. Fresh installations still
+need their own privately provisioned Google Desktop OAuth app. See the
+[upgrade guide](docs/USAGE.md) and [comment/reply guide](docs/COMMENTS.md).
+
+Choose a channel from `list_connections`. Call `list_comments`, optionally with an
+owned `video_id`; use its `thread_id` with `list_comment_replies` to read replies.
+To draft a response, call `prepare_comment_reply` with `channel_id`, `video_id`,
+`thread_id` and `reply_text`. Review the complete original, target, exact draft
+and limits. Only after explicit approval call `publish_comment_reply` with that
+channel and the returned `plan_id` and `confirmation_hash`. No automatic replies
+or changes to channel/video settings are made by this flow.
+
+### Validation and limits
+
+All **210 offline Python tests pass**: 117 connector/publication/update/comment-read,
+16 installer, 16 manager, 15 native-settings, 21 channel-branding, 22 reply and
+3 package-builder tests. The 36 new comment/reply checks cover pagination,
+projection, ownership, approval binding, stale originals, locks/journals, lost
+responses, readback recovery and fixed broker operations. Isolated fake-home
+migration checks preserve grants, configuration, staged markers and pending plans.
+
+Separately authorized live checks successfully read comments/replies and prepared
+reply previews on two existing channels. Saved authorizations remained intact.
+**No live reply was posted.** Posting, duplicate protection and recovery were
+tested with fake provider responses. These checks do not prove public visibility:
+YouTube may moderate an accepted reply. The API has no documented idempotency key
+or atomic parent-snapshot condition, so an original may change after its last
+check and before the POST. Unknown attempts require inspection; no automatic
+reset, deletion or force-retry is provided. Held queues, community-post comments,
+live chat, top-level posting, comment edits and moderation are not exposed.
+
+The ZIP includes only reviewed public source, documentation, MIT licenses and
+fake test fixtures. Working OAuth credentials, tokens, saved channel identities,
+private media, analytics, comment bodies, plans, receipts and local test/audit
+artifacts are excluded. Publishing this release does not update or access the
+publisher's connected-channel installation.
+
 ## 1.7.0 — 2026-12-07
 
 - Adds `get_channel_branding`, `prepare_channel_update` and `apply_channel_update`.

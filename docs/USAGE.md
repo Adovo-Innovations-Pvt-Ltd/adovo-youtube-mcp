@@ -1,4 +1,4 @@
-# Upgrade and use v1.7.0
+# Upgrade and use v1.8.0
 
 The source and bundled plugin are open source under the [MIT License](../LICENSE).
 Third-party notices remain included with the connector.
@@ -8,12 +8,16 @@ package fetches no dependencies. See the [release notes](../CHANGELOG.md) for
 changes and the [README](../README.md#install-from-this-source-checkout) for
 fresh-install OAuth provisioning.
 
-v1.7.0 adds reviewed channel-description/banner updates and explains video edits
-blocked by Studio A/B tests. It retains the v1.6.4 channel-name fix,
-[native channel settings](CHANNEL_MANAGER.md) and desktop compatibility builder.
-Open Plugins → Adovo YouTube MCP → Settings to see saved channels and use
-Add channel inside Codex.
-Existing compatible authorizations are reused without reconnection.
+v1.8.0 adds `list_comments`, `list_comment_replies`, `prepare_comment_reply` and
+`publish_comment_reply`, for 20 tools total. Read published video comments across
+one selected channel or an owned video, follow pages of replies, then draft an
+exact response for review and explicit approval. See [comments and approved replies](COMMENTS.md).
+
+Channel branding, video edits, Studio A/B-test error handling,
+[native channel settings](CHANNEL_MANAGER.md) and the desktop compatibility builder
+remain available. Open Plugins → Adovo YouTube MCP → Settings to see saved channels
+and use Add channel inside Codex. Compatible authorizations are reused without
+reconnection; this release adds no OAuth scope or provider host.
 
 ## Upgrade an existing installation
 
@@ -55,8 +59,8 @@ code; adding another channel does not require a restart.
 
 After installing, ask: **“Check local setup and list my connected YouTube
 channels.”** Local connections use `list_connections` without contacting Google.
-Confirm the installed plugin manifest shows `1.7.0`; the tool list includes
-`get_channel_branding`, `prepare_channel_update` and `apply_channel_update`, and
+Confirm the installed plugin manifest shows `1.8.0`; the 20-tool list includes the four comment/reply tools,
+`get_channel_branding`, `prepare_channel_update` and `apply_channel_update`.
 `prepare_video_update` includes `tags` and the fields below. Online checks
 require authorization for the selected channel and Google destination.
 

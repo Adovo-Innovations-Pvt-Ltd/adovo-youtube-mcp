@@ -18,7 +18,24 @@ import tomllib
 SKILL = Path(__file__).resolve().parent.parent
 PAYLOAD = SKILL / "assets" / "connector"
 CORE = {"launch.py", "youtube_mcp.py", "google_broker.py", "youtube_publication.py", "test_youtube_mcp.py", "test_publication.py"}
-TOOLS = ["list_connections", "get_channel", "list_videos", "get_video_details", "get_analytics", "prepare_publication", "publish_publication", "get_publication_status", "prepare_video_update", "apply_video_update", "get_video_captions", "prepare_video_asset_update", "apply_video_asset_update", "get_channel_branding", "prepare_channel_update", "apply_channel_update"]
+TOOLS = ["list_connections", "get_channel", "list_videos", "get_video_details", "get_analytics", "list_comments", "list_comment_replies", "prepare_comment_reply", "publish_comment_reply", "prepare_publication", "publish_publication", "get_publication_status", "prepare_video_update", "apply_video_update", "get_video_captions", "prepare_video_asset_update", "apply_video_asset_update", "get_channel_branding", "prepare_channel_update", "apply_channel_update"]
+PREVIOUS_APPROVED_REPLIES = {
+    'google_broker.py': '32370429965bbdc24a03199a74c67dfc2db4251678db7019cb461a81fbb02f58',
+    'launch.py': 'e3a9a66a55c43219ec302bea2b12d45ec3b3fa6fba6b546783b6c42509537500',
+    'test_publication.py': 'ace00d2e55156e95f54f75a071eff17eb2911f180418bff02f11d89e2ab76256',
+    'test_youtube_mcp.py': '52f2d45b5afc538e87aec000948c9d5c196327098ab5f9acfd86742a605f5d6a',
+    'youtube_mcp.py': 'a7942b267ae3209ceb2a737d1b1c16403df9f7fc795d39888f9922ae3867bddd',
+    'youtube_publication.py': '2df9fe4a4efb356a68f5af6d61a2d233daf07bf4e5d46ff4ae08a07694fd52e1',
+}
+PREVIOUS_COMMENT_READ = {'google_broker.py': '32370429965bbdc24a03199a74c67dfc2db4251678db7019cb461a81fbb02f58', 'launch.py': 'e3a9a66a55c43219ec302bea2b12d45ec3b3fa6fba6b546783b6c42509537500', 'test_publication.py': 'ace00d2e55156e95f54f75a071eff17eb2911f180418bff02f11d89e2ab76256', 'test_youtube_mcp.py': 'ea45abe9ecc570f07949c0ade73d4aed3679ad4584c73dd97622b600bceab795', 'youtube_mcp.py': '10b7cb2441d97c6f6eec4e39990d16b4872beba3938bf7548548037440371f02', 'youtube_publication.py': '6df6df6791271ba26e877d320cbe884d17ab2a1c56e98c4e8df8d799d353007a'}
+PREVIOUS_170 = {
+    'google_broker.py': '091458684200d44ac479d0da216db495aa0a3561dce114c1e877f24871c5882b',
+    'launch.py': 'e3a9a66a55c43219ec302bea2b12d45ec3b3fa6fba6b546783b6c42509537500',
+    'test_publication.py': 'ace00d2e55156e95f54f75a071eff17eb2911f180418bff02f11d89e2ab76256',
+    'test_youtube_mcp.py': '020d13d78c7bfeb5d9a959a68d6bc106e4569e6a21bf9e476da87b3d2e0173bd',
+    'youtube_mcp.py': 'bb802195ea8cba0e0927d090fb974ac0484f4d2b689ad14a88cb611e010934eb',
+    'youtube_publication.py': '6df6df6791271ba26e877d320cbe884d17ab2a1c56e98c4e8df8d799d353007a',
+}
 PREVIOUS_153 = {
     "google_broker.py": "03b4842e798889eea6936f2256dd10f369b65810a9a8a10312824d7ca5f48e54",
     "launch.py": "e3a9a66a55c43219ec302bea2b12d45ec3b3fa6fba6b546783b6c42509537500",
@@ -151,7 +168,7 @@ def install_root(home, config):
     if entry is None:
         root = home / "Library" / "Application Support" / "Adovo YouTube MCP"
         if root.exists():
-            require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_160, PREVIOUS_153, PREVIOUS_152, PREVIOUS_MERGED_FIELDS, PREVIOUS_LOCAL, PREVIOUS_FIELDS, PREVIOUS_ASSETS, PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "An unrecognized connector already occupies the installation folder.")
+            require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_APPROVED_REPLIES, PREVIOUS_COMMENT_READ, PREVIOUS_170, PREVIOUS_160, PREVIOUS_153, PREVIOUS_152, PREVIOUS_MERGED_FIELDS, PREVIOUS_LOCAL, PREVIOUS_FIELDS, PREVIOUS_ASSETS, PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "An unrecognized connector already occupies the installation folder.")
     else:
         require(isinstance(entry, dict), "Existing youtube_local configuration is not a table.")
         args = entry.get("args", [])
@@ -161,7 +178,7 @@ def install_root(home, config):
         require(launch.is_absolute() and launch.name == "launch.py", "Expected an absolute reviewed launcher path.")
         root = launch.parent
         safe_directories(root, home)
-        require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_160, PREVIOUS_153, PREVIOUS_152, PREVIOUS_MERGED_FIELDS, PREVIOUS_LOCAL, PREVIOUS_FIELDS, PREVIOUS_ASSETS, PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "Existing connector source needs review before updating.")
+        require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_APPROVED_REPLIES, PREVIOUS_COMMENT_READ, PREVIOUS_170, PREVIOUS_160, PREVIOUS_153, PREVIOUS_152, PREVIOUS_MERGED_FIELDS, PREVIOUS_LOCAL, PREVIOUS_FIELDS, PREVIOUS_ASSETS, PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "Existing connector source needs review before updating.")
     safe_directories(root, home)
     return root
 

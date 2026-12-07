@@ -25,6 +25,7 @@ CAPTION_ID = re.compile(r'[A-Za-z0-9_-]{1,200}\Z')
 ASSET_NAME = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9_.-]{0,180}\Z')
 LANGUAGE = re.compile(r'[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*\Z')
 CHANNEL_ID = re.compile(r'UC[A-Za-z0-9_-]{22}\Z')
+COMMENT_ID = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9_.-]{0,199}\Z')
 BRANDING_FIELDS = {'description', 'keywords', 'country', 'defaultLanguage',
                    'trackingAnalyticsAccountId', 'unsubscribedTrailer'}
 BRANDING_PARTS = 'id,snippet,brandingSettings,status,localizations'
@@ -134,6 +135,42 @@ def same_snippet_value(key, actual, expected):
     return (key == 'description' and isinstance(actual, str) and isinstance(expected, str)
             and expected.endswith('\n') and not expected.endswith('\n\n')
             and actual == expected[:-1])
+
+
+def reply_text(value):
+    text(value, 10000, 'reply text', required=True)
+    require(not any(ord(c) < 32 and c not in '\n\t' or ord(c) == 127 for c in value),
+            'Reply text cannot contain control characters other than newlines and tabs.')
+    try:
+        value.encode('utf-8')
+    except UnicodeEncodeError:
+        raise PublicationError('Reply text must contain valid Unicode.') from None
+    return value
+
+
+def reply_snapshot(channel_id, video_id, thread_id, identity, video, thread):
+    require(identity.get('id') == channel_id and video.get('video_id') == video_id and
+            thread.get('id') == thread_id, 'Reply target identity could not be verified.')
+    snippet = thread.get('snippet', {})
+    parent = snippet.get('topLevelComment', {})
+    original = parent.get('snippet', {})
+    require(snippet.get('channelId') == channel_id and snippet.get('videoId') == video_id and
+            isinstance(parent.get('id'), str) and COMMENT_ID.fullmatch(parent['id']) and
+            not original.get('parentId'), 'The parent comment does not belong to this channel/video/thread.')
+    require(snippet.get('canReply') is True, 'YouTube does not allow replies to this thread. Inspect it in Studio; no comment was posted.')
+    require(original.get('moderationStatus') in (None, 'published'), 'Only published comment threads can receive replies through this tool.')
+    require(isinstance(original.get('textDisplay'), str), 'The original comment text is unavailable.')
+    author = original.get('authorChannelId', {})
+    return {'channel_id': channel_id, 'channel_title': identity.get('snippet', {}).get('title', ''),
+            'video_id': video_id, 'video_title': video.get('title', ''), 'thread_id': thread_id,
+            'parent_comment': {'comment_id': parent['id'], 'text': original['textDisplay'],
+                'author': original.get('authorDisplayName'),
+                'author_channel_id': author.get('value') if isinstance(author, dict) else None,
+                'published_at': original.get('publishedAt'), 'updated_at': original.get('updatedAt')}}
+
+
+def content_hash(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
 def validate_metadata(body, *, initial=True):
@@ -496,6 +533,122 @@ class Publisher:
     def update_paths(self, plan_id):
         self.paths(plan_id)
         return self.private / ('updateplan-' + plan_id + '.json'), self.private / ('updatestate-' + plan_id + '.json')
+
+    def reply_paths(self, plan_id):
+        self.paths(plan_id)
+        return self.private / ('replyplan-' + plan_id + '.json'), self.private / ('replystate-' + plan_id + '.json')
+
+    def reply_target(self, channel_id, video_id, thread_id):
+        require(isinstance(channel_id, str) and CHANNEL_ID.fullmatch(channel_id) and
+                isinstance(video_id, str) and VIDEO_ID.fullmatch(video_id) and
+                isinstance(thread_id, str) and COMMENT_ID.fullmatch(thread_id), 'Invalid reply target.')
+        return content_hash(['comment-reply-lock', channel_id, video_id, thread_id])
+
+    def reply_result(self, plan_id, plan, state):
+        phase = state['phase']
+        if phase == 'complete':
+            return {'plan_id': plan_id, 'phase': phase, 'receipt': state['receipt']}
+        if phase == 'attempted':
+            return {'plan_id': plan_id, 'phase': 'verifying' if state.get('reply_id') else 'uncertain',
+                    'next': 'This reply was attempted and will never be resent. Retry only this same plan for readback when its reply ID is known. Otherwise inspect the selected thread in YouTube Studio; do not create another draft to bypass uncertainty.'}
+        require(phase == 'prepared', 'Invalid reply state; inspect before continuing.')
+        return {'plan_id': plan_id, 'confirmation_hash': plan['confirmation_hash'], 'phase': phase,
+                'review': plan['review'],
+                'next': 'Show the exact channel, video, original comment and reply to the user. Publish only after approval covers this text, target and Google destination. The hash binds content, not consent.'}
+
+    def prepare_reply(self, channel_id, video_id, thread_id, reply_text):
+        lock = self.reply_target(channel_id, video_id, thread_id)
+        validate_request('comment_reply', 'PREVIEW', {'channel_id': channel_id, 'video_id': video_id,
+            'thread_id': thread_id, 'parent_comment_id': thread_id, 'reply_text': reply_text, 'context_hash': '0' * 64})
+        plan_id = content_hash(['comment-reply', channel_id, video_id, thread_id, reply_text])
+        plan_path, state_path = self.reply_paths(plan_id)
+        guard_path = self.private / ('replyguard-' + lock + '.json')
+        with self.locked(lock):
+            if guard_path.exists():
+                guarded = self.read(guard_path)['plan_id']
+                guarded_state = self.read(self.reply_paths(guarded)[1])
+                require(guarded == plan_id or guarded_state['phase'] == 'complete',
+                        'A previous reply on this thread is unconfirmed. Inspect it and recover only that same plan before preparing a different reply.')
+            if state_path.exists():
+                previous, state = self.read(plan_path), self.read(state_path)
+                if state['phase'] != 'prepared':
+                    return self.reply_result(plan_id, previous, state)
+            context = self.youtube.comment_thread(channel_id, video_id, thread_id)
+            snapshot = reply_snapshot(channel_id, video_id, thread_id, context['identity'], context['video'], context['thread'])
+            review = {'format': 'comment-reply-v1', 'target': snapshot, 'reply_text': reply_text,
+                      'destination': 'https://www.googleapis.com/youtube/v3/comments',
+                      'verification_limits': ['YouTube may moderate or hide an accepted reply; API acceptance/readback is not proof of public visibility.',
+                          'The API has no documented idempotency key or atomic parent-snapshot precondition. A parent may change between the final read and the POST.',
+                          'An unconfirmed attempt is never resent and blocks new reply drafts on this thread pending inspection.']}
+            plan = {'review': review, 'confirmation_hash': content_hash(review)}
+            self.write(plan_path, plan)
+            self.write(state_path, {'phase': 'prepared'})
+            return self.reply_result(plan_id, plan, {'phase': 'prepared'})
+
+    def publish_reply(self, channel_id, plan_id, confirmation_hash):
+        plan_path, state_path = self.reply_paths(plan_id)
+        plan = self.read(plan_path)
+        review = plan['review']
+        target = review['target']
+        lock = self.reply_target(channel_id, target['video_id'], target['thread_id'])
+        guard_path = self.private / ('replyguard-' + lock + '.json')
+        with self.locked(lock):
+            plan, state = self.read(plan_path), self.read(state_path)
+            require(plan['review'] == review and target['channel_id'] == channel_id and
+                    plan['confirmation_hash'] == confirmation_hash == content_hash(review),
+                    'The channel or exact reviewed reply confirmation does not match.')
+            if state['phase'] == 'complete' or state['phase'] == 'attempted' and not state.get('reply_id'):
+                return self.reply_result(plan_id, plan, state)
+            require(state['phase'] in ('prepared', 'attempted'), 'Invalid reply state; inspect before continuing.')
+            if state['phase'] == 'prepared':
+                if guard_path.exists():
+                    guarded = self.read(guard_path)['plan_id']
+                    require(guarded == plan_id or self.read(self.reply_paths(guarded)[1])['phase'] == 'complete',
+                            'Another unconfirmed reply blocks this thread. No new reply was sent.')
+                context = self.youtube.comment_thread(channel_id, target['video_id'], target['thread_id'])
+                current = reply_snapshot(channel_id, target['video_id'], target['thread_id'], context['identity'], context['video'], context['thread'])
+                require(current == target, 'The original comment or target changed after preview. Prepare and approve a fresh preview; nothing was posted.')
+                token = self.youtube.access_token(channel_id)
+                args = {'channel_id': channel_id, 'video_id': target['video_id'], 'thread_id': target['thread_id'],
+                        'parent_comment_id': target['parent_comment']['comment_id'], 'reply_text': review['reply_text'],
+                        'context_hash': content_hash(target)}
+                validate_request('comment_reply', token, args)
+                self.write(guard_path, {'plan_id': plan_id})
+                state = {'phase': 'attempted'}
+                self.write(state_path, state)
+                try:
+                    response = self.youtube.google.publication('comment_reply', token, args)
+                except Exception:
+                    return self.reply_result(plan_id, plan, state)
+                identifier = response.get('id') if isinstance(response, dict) else None
+                if not isinstance(identifier, str) or not COMMENT_ID.fullmatch(identifier):
+                    return self.reply_result(plan_id, plan, state)
+                state['reply_id'] = identifier
+                self.write(state_path, state)
+            else:
+                self.youtube.comment_access(channel_id, target['video_id'])
+                token = self.youtube.access_token(channel_id)
+            try:
+                response = self.youtube.google.publication('comment_reply_status', token, {'reply_id': state['reply_id']})
+            except Exception:
+                return self.reply_result(plan_id, plan, state)
+            rows = response.get('items', []) if isinstance(response, dict) else []
+            if len(rows) != 1 or not isinstance(rows[0], dict):
+                return self.reply_result(plan_id, plan, state)
+            item, snippet = rows[0], rows[0].get('snippet', {})
+            if not isinstance(snippet, dict):
+                return self.reply_result(plan_id, plan, state)
+            author = snippet.get('authorChannelId', {})
+            if item.get('id') != state['reply_id'] or snippet.get('parentId') != target['parent_comment']['comment_id'] or not isinstance(author, dict) or author.get('value') != channel_id or snippet.get('textOriginal', snippet.get('textDisplay')) != review['reply_text']:
+                return self.reply_result(plan_id, plan, state)
+            receipt = {'channel_id': channel_id, 'channel_title': target['channel_title'], 'video_id': target['video_id'],
+                       'thread_id': target['thread_id'], 'parent_comment_id': target['parent_comment']['comment_id'],
+                       'reply_id': state['reply_id'], 'reply_text': review['reply_text'], 'api_accepted': True,
+                       'reply_url': 'https://www.youtube.com/watch?v=' + target['video_id'] + '&lc=' + state['reply_id'],
+                       'moderation_status': snippet.get('moderationStatus', 'not_reported'), 'public_visibility_verified': False,
+                       'verified_on': datetime.now(timezone.utc).isoformat()}
+            self.write(state_path, {'phase': 'complete', 'receipt': receipt})
+            return {'plan_id': plan_id, 'phase': 'complete', 'receipt': receipt}
 
     def update_video(self, channel_id, video_id, token):
         require(isinstance(video_id, str) and VIDEO_ID.fullmatch(video_id), 'Invalid video ID.')
@@ -1022,13 +1175,21 @@ def validate_request(operation, token, args):
               'caption_update': {'caption_id', 'file', 'etag'}, 'caption_download': {'caption_id'},
               'update_metadata': {'video_id', 'metadata', 'etag'},
               'channel_branding': {'channel_id'}, 'channel_description': {'channel_id', 'branding', 'etag'},
-              'channel_banner': {'channel_id', 'file'}}
+              'channel_banner': {'channel_id', 'file'},
+              'comment_reply': {'channel_id', 'video_id', 'thread_id', 'parent_comment_id', 'reply_text', 'context_hash'},
+              'comment_reply_status': {'reply_id'}}
     require(isinstance(operation, str) and operation in fields and isinstance(args, dict) and set(args) == fields[operation], 'Unapproved publication operation or fields.')
     require(isinstance(token, str) and 1 <= len(token) <= 8192 and '\r' not in token and '\n' not in token, 'Invalid publication bearer token.')
     if 'video_id' in args:
         require(isinstance(args['video_id'], str) and VIDEO_ID.fullmatch(args['video_id']), 'Invalid publication video ID.')
     if 'channel_id' in args:
         require(isinstance(args['channel_id'], str) and CHANNEL_ID.fullmatch(args['channel_id']), 'Invalid branding channel ID.')
+    for key in ('thread_id', 'parent_comment_id', 'reply_id'):
+        if key in args:
+            require(isinstance(args[key], str) and COMMENT_ID.fullmatch(args[key]), 'Invalid comment identifier.')
+    if operation == 'comment_reply':
+        reply_text(args['reply_text'])
+        require(isinstance(args['context_hash'], str) and re.fullmatch(r'[a-f0-9]{64}', args['context_hash']), 'Invalid reviewed comment context hash.')
     if operation == 'channel_description':
         value = args['branding']
         require(isinstance(value, dict) and 'description' in value and not set(value) - BRANDING_FIELDS,
@@ -1139,6 +1300,20 @@ def handle_request(operation, token, args, uploads, connection):
         finally:
             conn.close()
 
+    if operation == 'comment_reply':
+        identities = request('GET', '/youtube/v3/channels', query={'part': 'id,snippet', 'mine': 'true'}).get('items', [])
+        videos = request('GET', '/youtube/v3/videos', query={'part': 'id,snippet', 'id': args['video_id']}).get('items', [])
+        threads = request('GET', '/youtube/v3/commentThreads', query={'part': 'snippet', 'id': args['thread_id'], 'textFormat': 'plainText'}).get('items', [])
+        require(len(identities) == len(videos) == len(threads) == 1 and
+                videos[0].get('snippet', {}).get('channelId') == args['channel_id'], 'The reply channel/video/thread could not be verified.')
+        video = {'video_id': videos[0].get('id'), 'title': videos[0].get('snippet', {}).get('title', '')}
+        snapshot = reply_snapshot(args['channel_id'], args['video_id'], args['thread_id'], identities[0], video, threads[0])
+        require(snapshot['parent_comment']['comment_id'] == args['parent_comment_id'] and content_hash(snapshot) == args['context_hash'],
+                'The original comment changed before transfer. No reply was posted.')
+        return request('POST', '/youtube/v3/comments', query={'part': 'snippet'},
+                       data={'snippet': {'parentId': args['parent_comment_id'], 'textOriginal': args['reply_text']}})
+    if operation == 'comment_reply_status':
+        return request('GET', '/youtube/v3/comments', query={'part': 'snippet', 'id': args['reply_id'], 'textFormat': 'plainText'})
     if operation == 'channel_branding':
         result = request('GET', '/youtube/v3/channels', query={'part': BRANDING_PARTS, 'mine': 'true'})
         rows = result.get('items', [])

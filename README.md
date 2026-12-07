@@ -4,26 +4,29 @@ Manage connected YouTube channels from a local MCP host: read channel and video
 data, query Analytics, prepare private uploads, and apply reviewed video and channel edits.
 Open source under the [MIT License](LICENSE).
 
-Version **1.7.0** adds reviewed channel-description and banner updates and clear
-Studio A/B-test error handling, alongside sixteen channel/video tools. It retains the channel-name fix
-and focused Add channel dialog. The runtime uses Python's standard
-library and requires **macOS with Python 3.11 or later**. It does not download
-dependencies or start Google sign-in during installation.
+Version **1.8.0** adds video-comment reads and previewed, approved replies,
+with **twenty tools** across channel/video data, Analytics, publication and edits.
+It retains reviewed channel branding, Studio A/B-test error handling, native
+Settings and the focused Add channel dialog. The runtime uses Python's standard
+library and requires **macOS with Python 3.11 or later**. It fetches no dependencies
+and does not start Google sign-in during installation. See the [comment/reply guide](docs/COMMENTS.md)
+for pagination, access, approval and recovery limits.
 
 | Capability | Tools |
 | --- | --- |
 | Connected channels and video data | `list_connections`, `get_channel`, `list_videos`, `get_video_details` |
 | Channel description and banner | `get_channel_branding`, `prepare_channel_update`, `apply_channel_update` |
 | Performance reports | `get_analytics` |
+| Video comments and approved replies | `list_comments`, `list_comment_replies`, `prepare_comment_reply`, `publish_comment_reply` |
 | Uploads and publication progress | `prepare_publication`, `publish_publication`, `get_publication_status` |
 | Existing video metadata, tags, translations and supported settings | `prepare_video_update`, `apply_video_update` |
 | Existing caption tracks and asset replacements | `get_video_captions`, `prepare_video_asset_update`, `apply_video_asset_update` |
 
 Publication and edits require an exact prepared plan and explicit approval for
 the selected channel, assets, metadata and Google destination. Connecting a
-channel does not authorize uploads. There is no delete tool.
+channel does not authorize uploads or comment replies. There is no delete tool.
 
-See the [v1.7.0 release notes](CHANGELOG.md#170--2026-12-07) and the
+See the [v1.8.0 release notes](CHANGELOG.md#180--2026-12-07) and the
 [upgrade and usage guide](docs/USAGE.md) for installation updates, examples,
 supported fields and verification limits.
 
@@ -110,9 +113,9 @@ Run the fake-only checks with an existing Python 3.11+ runtime:
 python3 -I -B tools/verify.py
 ```
 
-The suite verifies the exported file manifests and runs **174 offline tests**
-(103 connector/publication/update, 16 installer, 16 manager, 15 native-settings,
-21 channel-branding and 3 package-builder tests).
+The suite verifies the exported file manifests and runs **210 offline tests**
+(117 connector/publication/update/comment, 16 installer, 16 manager, 15 native-settings,
+21 channel-branding, 22 comment-reply and 3 package-builder tests).
 Tests use fake files, identities, grants and provider responses; they do not
 exercise Google or start sign-in. Use your required offline execution wrapper
 when your environment has one.

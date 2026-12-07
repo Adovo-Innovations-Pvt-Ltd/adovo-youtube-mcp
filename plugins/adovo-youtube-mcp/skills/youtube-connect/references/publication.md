@@ -91,3 +91,39 @@ not prepare another plan to force a resend. Restoration needs a new plan and
 approval for exact original values/file; a prior exact update-and-restore
 approval may cover it. Do not claim exact restoration from a cropped rendition.
 The tools do not edit names, handles or profile images, or create channels.
+
+
+## Approved comment replies (v1.8.0)
+
+Select channel_id from the saved inventory and video_id/thread_id from an owned
+video-comment read. prepare_comment_reply reads and verifies that target, the
+original top-level comment and canReply, then saves an owner-only plan with the
+exact reply_text. Show the complete original, author, channel/video names and
+IDs, draft and verification limits. Preparing posts nothing. Empty/whitespace
+text, invalid Unicode, forbidden controls and text over the local 10,000-character
+limit are rejected before Google reads.
+
+Posting requires explicit destination/data approval for that exact reply,
+parent and selected channel: parent ID and reply text plus access token go only
+to www.googleapis.com, with any normal refresh only at oauth2.googleapis.com.
+Call publish_comment_reply with the exact prepared plan_id and confirmation_hash;
+the hash is not user consent. The connector and fixed broker recheck the original
+and target before the POST. No reconnection or additional scope is needed for
+existing compatible Publish & Manage grants.
+
+Per-thread locks serialize attempts. An owner-only target guard and attempted
+state are saved before the request. A completed plan returns its receipt with
+no Google access. Repeating preparation of the same text/thread reuses that
+plan. A lost/invalid acknowledgment never resends and blocks new drafts on that
+thread. If the reply ID was saved, retry only that same plan for reads; API
+readback must match ID, parent, author channel and exact text. Otherwise inspect
+Studio and report uncertainty; never create a replacement draft or remove state
+to force a resend. Manual inspection does not automatically authorize another
+write, and no automated reset, delete or force-retry is provided.
+
+Receipts report API acceptance and matching readback; YouTube may moderate an
+accepted reply. Public visibility is not verified. There is no documented API
+idempotency key or atomic original-comment precondition, so a parent may change
+after the last check and before posting. No top-level posts, automatic replies,
+comment edits, deletion or moderation are exposed. Reference: official
+https://developers.google.com/youtube/data/reference/rest/v3/comments/insert .

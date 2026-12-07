@@ -139,10 +139,10 @@ class ConnectorTests(unittest.TestCase):
                 self.assertEqual(list(Path(temporary).iterdir()), [])
 
     def test_read_only_catalog_and_validation(self):
-        self.assertEqual(len(yt.TOOLS), 16)
+        self.assertEqual(len(yt.TOOLS), 20)
         for definition in yt.TOOLS:
-            self.assertEqual(definition["annotations"]["readOnlyHint"], definition['name'] not in ('prepare_publication', 'publish_publication', 'prepare_video_update', 'apply_video_update', 'prepare_video_asset_update', 'apply_video_asset_update', 'prepare_channel_update', 'apply_channel_update'))
-            self.assertEqual(definition["annotations"]["destructiveHint"], definition['name'] in ('publish_publication', 'apply_video_update', 'apply_video_asset_update', 'apply_channel_update'))
+            self.assertEqual(definition["annotations"]["readOnlyHint"], definition['name'] not in ('prepare_publication', 'publish_publication', 'prepare_video_update', 'apply_video_update', 'prepare_video_asset_update', 'apply_video_asset_update', 'prepare_channel_update', 'apply_channel_update', 'prepare_comment_reply', 'publish_comment_reply'))
+            self.assertEqual(definition["annotations"]["destructiveHint"], definition['name'] in ('publish_publication', 'apply_video_update', 'apply_video_asset_update', 'apply_channel_update', 'publish_comment_reply'))
             if definition["name"] != "list_connections":
                 self.assertIn("channel_id", definition["inputSchema"]["required"])
         for arguments in ({}, {"channel_id": "../../token"}, {"channel_id": CHANNEL_A, "max_results": True},
@@ -372,10 +372,248 @@ class ConnectorTests(unittest.TestCase):
         results = [json.loads(line) for line in process.stdout.splitlines()]
         self.assertEqual(len(results), 5)
         self.assertEqual(results[0]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual(len(results[1]["result"]["tools"]), 16)
+        self.assertEqual(len(results[1]["result"]["tools"]), 20)
         self.assertEqual(json.loads(results[2]["result"]["content"][0]["text"])["channels"], [])
         self.assertTrue(results[3]["result"]["isError"])
         self.assertTrue(results[4]["result"]["isError"])
+
+
+class CommentReadTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.private = Path(self.temporary.name)
+        patcher = patch.object(yt, 'PRIVATE', self.private)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.client = {'client_id': 'fake.apps.googleusercontent.com'}
+        patcher = patch.object(yt, 'client_config', return_value=self.client)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.grant = yt.connection_path(CHANNEL_A)
+        yt.private_write(self.grant, {'scopes': sorted(yt.PUBLISH_SCOPES), 'access_token': 'FAKE_COMMENT_TOKEN',
+            'refresh_token': 'FAKE_REFRESH', 'expires_at': 9999999999,
+            'client_fingerprint': yt.hashlib.sha256(self.client['client_id'].encode()).hexdigest()})
+        self.before = self.grant.read_bytes()
+        self.parent = self.comment('UgParent')
+        self.thread = {'id': 'UgThread', 'snippet': {'channelId': CHANNEL_A, 'videoId': VIDEO,
+            'topLevelComment': self.parent, 'totalReplyCount': 7}}
+        self.reply = self.comment('UgParent.Reply', parentId='UgParent')
+        self.reply['snippet'].pop('videoId')
+        self.google = Mock()
+        self.google.request.side_effect = self.request
+        self.youtube = yt.YouTube(self.google)
+
+    @staticmethod
+    def comment(identifier, **changes):
+        return {'id': identifier, 'snippet': {'videoId': VIDEO, 'textDisplay': 'Plain text <keep> & Unicode ✓',
+            'authorDisplayName': 'Test viewer', 'authorChannelId': {'value': CHANNEL_B},
+            'likeCount': 3, 'publishedAt': '2026-12-01T00:00:00Z', 'updatedAt': '2026-12-02T00:00:00Z',
+            'authorProfileImageUrl': 'https://do-not-fetch.invalid/profile', **changes},
+            'unrequested': 'DO_NOT_RETURN'}
+
+    def request(self, method, host, path, *, query=None, token=None, form=None):
+        broker.validate({'method': method, 'host': host, 'path': path, 'query': query, 'token': token, 'form': form})
+        self.assertEqual(method, 'GET')
+        self.assertEqual(token, 'FAKE_COMMENT_TOKEN')
+        if path.endswith('/channels'):
+            self.assertEqual(query, {'part': 'id,snippet', 'mine': 'true'})
+            return {'items': [{'id': CHANNEL_A}]}
+        if path.endswith('/videos'):
+            return {'items': [{'id': VIDEO, 'snippet': {'channelId': CHANNEL_A, 'title': 'Fake', 'publishedAt': '2026-12-01'},
+                'contentDetails': {'duration': 'PT5S'}, 'status': {'privacyStatus': 'private'}}]}
+        if path.endswith('/commentThreads'):
+            return {'items': [self.thread] if self.thread is not None else [], 'nextPageToken': 'NEXT_PAGE', 'pageInfo': {'totalResults': 1}}
+        if path.endswith('/comments'):
+            self.assertIn('parentId', query)
+            self.assertNotIn('id', query)
+            return {'items': [self.reply], 'nextPageToken': 'NEXT_REPLY'}
+        self.fail('Unexpected request')
+
+    def call(self, name='list_comments', **arguments):
+        return yt.tool_call(self.youtube, name, {'channel_id': CHANNEL_A, **arguments})
+
+    def test_channel_threads_project_text_metadata_and_keep_pagination(self):
+        with patch.object(yt, 'private_write', side_effect=AssertionError('Comment reads must not write state')):
+            result = self.call(max_results=100, page_token='PREVIOUS', search_terms='useful ✓')
+        query = self.google.request.call_args.kwargs['query']
+        self.assertEqual(query, {'part': 'snippet', 'textFormat': 'plainText', 'moderationStatus': 'published',
+            'order': 'time', 'maxResults': 100, 'allThreadsRelatedToChannelId': CHANNEL_A,
+            'pageToken': 'PREVIOUS', 'searchTerms': 'useful ✓'})
+        top = result['threads'][0]['top_level_comment']
+        self.assertEqual(top['text'], self.parent['snippet']['textDisplay'])
+        self.assertEqual((top['author'], top['author_channel_id'], top['like_count']), ('Test viewer', CHANNEL_B, 3))
+        self.assertEqual(top['updated_at'], '2026-12-02T00:00:00Z')
+        self.assertEqual((result['returned_count'], result['next_page_token']), (1, 'NEXT_PAGE'))
+        self.assertEqual(result['threads'][0]['total_reply_count'], 7)
+        for omitted in ('DO_NOT_RETURN', 'authorProfileImageUrl', 'do-not-fetch.invalid', 'FAKE_COMMENT_TOKEN', 'FAKE_REFRESH'):
+            self.assertNotIn(omitted, json.dumps(result))
+        self.assertNotIn('total_count', result)
+        self.assertEqual(self.grant.read_bytes(), self.before)
+
+    def test_video_comments_verify_owned_video_before_reading(self):
+        self.call(video_id=VIDEO, order='relevance')
+        calls = self.google.request.call_args_list
+        self.assertEqual([c.args[2] for c in calls], ['/youtube/v3/channels', '/youtube/v3/videos', '/youtube/v3/commentThreads'])
+        self.assertEqual(calls[-1].kwargs['query']['videoId'], VIDEO)
+        self.assertNotIn('allThreadsRelatedToChannelId', calls[-1].kwargs['query'])
+
+    def test_cross_channel_identity_fails_before_comment_request(self):
+        self.google.request.side_effect = lambda *a, **k: {'items': [{'id': CHANNEL_B}]}
+        with self.assertRaisesRegex(yt.SafeError, 'does not identify'):
+            self.call()
+        self.assertEqual(self.google.request.call_count, 1)
+
+    def test_other_channel_video_fails_before_comment_request(self):
+        original = self.request
+        def respond(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if args[2].endswith('/videos'):
+                result['items'][0]['snippet']['channelId'] = CHANNEL_B
+            return result
+        self.google.request.side_effect = respond
+        with self.assertRaisesRegex(yt.SafeError, 'belong to the selected channel'):
+            self.call(video_id=VIDEO)
+        self.assertEqual(self.google.request.call_count, 2)
+
+    def test_read_only_and_disconnected_grants_fail_without_network_or_reconnect(self):
+        entry = yt.private_read(self.grant)
+        entry['scopes'] = sorted(yt.SCOPES)
+        yt.private_write(self.grant, entry)
+        read_only = self.grant.read_bytes()
+        with self.assertRaisesRegex(yt.SafeError, 'View & Analytics'):
+            self.call()
+        self.assertEqual(self.grant.read_bytes(), read_only)
+        self.grant.unlink()
+        with self.assertRaisesRegex(yt.SafeError, 'not connected'):
+            self.call()
+        self.google.request.assert_not_called()
+
+    def test_invalid_inputs_stop_before_token_or_google_access(self):
+        for changes in ({'max_results': True}, {'max_results': 0}, {'max_results': 101}, {'order': 'relevance'},
+                        {'video_id': VIDEO, 'order': 'relevance', 'search_terms': 'hello'}, {'search_terms': 'a\nb'},
+                        {'search_terms': 'x' * 501}, {'page_token': 'a\nb'}, {'page_token': 'x' * 1001},
+                        {'video_id': 'invalid'}, {'moderation_status': 'heldForReview'}, {'url': 'https://bad.invalid'}):
+            with self.subTest(changes=changes), self.assertRaises(yt.SafeError):
+                self.call(**changes)
+        self.google.request.assert_not_called()
+
+    def test_thread_channel_video_and_parent_mismatches_are_not_returned(self):
+        for target, field, value in ((self.thread['snippet'], 'channelId', CHANNEL_B),
+                                     (self.thread['snippet'], 'videoId', 'x' * 11),
+                                     (self.parent['snippet'], 'videoId', 'x' * 11),
+                                     (self.parent['snippet'], 'parentId', 'OtherParent')):
+            before = dict(target)
+            target[field] = value
+            with self.subTest(field=field), self.assertRaises(yt.SafeError):
+                self.call(video_id=VIDEO)
+            target.clear()
+            target.update(before)
+
+    def test_replies_use_top_level_comment_id_and_preserve_page_token(self):
+        with patch.object(yt, 'private_write', side_effect=AssertionError('No writes')):
+            result = self.call('list_comment_replies', video_id=VIDEO, thread_id='UgThread', max_results=100, page_token='PREVIOUS')
+        queries = [c.kwargs['query'] for c in self.google.request.call_args_list]
+        self.assertEqual(queries[-2], {'part': 'snippet', 'id': 'UgThread', 'textFormat': 'plainText'})
+        self.assertEqual(queries[-1], {'part': 'snippet', 'parentId': 'UgParent', 'textFormat': 'plainText',
+            'maxResults': 100, 'pageToken': 'PREVIOUS'})
+        self.assertEqual(result['replies'][0]['parent_comment_id'], 'UgParent')
+        self.assertEqual((result['returned_count'], result['next_page_token']), (1, 'NEXT_REPLY'))
+        self.assertEqual(self.grant.read_bytes(), self.before)
+
+    def test_deleted_wrong_video_or_reply_parent_stops_before_reply_listing(self):
+        original = json.loads(json.dumps(self.thread))
+        variants = [None, {**original, 'id': 'Different'}]
+        for changes in ({'videoId': 'x' * 11}, {'channelId': CHANNEL_B},
+                        {'topLevelComment': self.comment('UgParent', parentId='AnotherParent')},
+                        {'topLevelComment': self.comment('UgParent', moderationStatus='heldForReview')}):
+            variants.append({**original, 'snippet': {**original['snippet'], **changes}})
+        for thread in variants:
+            self.thread = thread
+            with self.subTest(thread=thread), self.assertRaises(yt.SafeError):
+                self.call('list_comment_replies', video_id=VIDEO, thread_id='UgThread')
+            self.assertFalse(any('parentId' in c.kwargs['query'] for c in self.google.request.call_args_list))
+            self.google.reset_mock()
+
+    def test_cross_parent_and_cross_video_replies_rejected(self):
+        for changes in ({'parentId': 'WrongParent'}, {'videoId': 'x' * 11}):
+            self.reply = self.comment('UgParent.Reply', parentId='UgParent', **{k:v for k,v in changes.items() if k != 'parentId'})
+            self.reply['snippet'].update(changes)
+            with self.assertRaises(yt.SafeError):
+                self.call('list_comment_replies', video_id=VIDEO, thread_id='UgThread')
+
+    def test_empty_comment_and_reply_pages_are_successes(self):
+        original = self.request
+        def respond(*args, **kwargs):
+            if (args[2].endswith('/commentThreads') and 'id' not in kwargs['query']) or 'parentId' in kwargs['query']:
+                return {'items': []}
+            return original(*args, **kwargs)
+        self.google.request.side_effect = respond
+        for name, args, key in (('list_comments', {}, 'threads'), ('list_comment_replies',
+            {'video_id': VIDEO, 'thread_id': 'UgThread'}, 'replies')):
+            result = self.call(name, **args)
+            self.assertEqual(result[key], [])
+            self.assertEqual(result['returned_count'], 0)
+            self.assertIsNone(result['next_page_token'])
+
+    def test_broker_rejects_comment_writes_and_arbitrary_query_fields(self):
+        thread = {'part': 'snippet', 'allThreadsRelatedToChannelId': CHANNEL_A, 'maxResults': 50,
+                  'textFormat': 'plainText', 'moderationStatus': 'published', 'order': 'time'}
+        comment = {'part': 'snippet', 'parentId': 'UgParent', 'textFormat': 'plainText', 'maxResults': 50}
+        common = {'method': 'GET', 'host': yt.API_HOST, 'token': 'FAKE', 'form': None}
+        for path, query in (('/youtube/v3/commentThreads', thread), ('/youtube/v3/comments', comment)):
+            message = {**common, 'path': path, 'query': query}
+            broker.validate(message)
+            for change in ({'method': 'POST'}, {'method': 'PUT'}, {'method': 'DELETE'}, {'form': {'text': 'No'}},
+                           {'query': {**query, 'key': 'API_KEY'}}, {'query': {**query, 'fields': '*'}},
+                           {'query': {**query, 'maxResults': '50'}}, {'query': {**query, 'textFormat': 'html'}}):
+                with self.subTest(change=change), self.assertRaises(broker.SafeError):
+                    broker.validate({**message, **change})
+        for query in ({**thread, 'moderationStatus': 'heldForReview'}, {**thread, 'order': 'relevance'},
+                      {**thread, 'videoId': VIDEO}, {**comment, 'id': 'UgParent'},
+                      {'part': 'snippet', 'id': 'UgParent', 'textFormat': 'plainText', 'pageToken': 'NO'},
+                      {**comment, 'parentId': 'https://bad.invalid'}, {**comment, 'pageToken': 'a\rb'}):
+            path = '/youtube/v3/commentThreads' if 'order' in query else '/youtube/v3/comments'
+            with self.assertRaises(broker.SafeError):
+                broker.validate({**common, 'path': path, 'query': query})
+
+    def test_comment_error_reasons_are_precise_and_provider_payload_is_not_exposed(self):
+        path = '/youtube/v3/commentThreads'
+        for status, reason, phrase in ((403, 'commentsDisabled', 'Comments are disabled'),
+                                      (404, 'commentNotFound', 'unavailable'), (403, 'forbidden', 'denied access'),
+                                      (403, 'quotaExceeded', 'quota'), (400, 'invalidPageToken', 'first page')):
+            response = Mock(status=status)
+            response.read.return_value = json.dumps({'error': {'message': 'FAKE_SECRET https://bad.invalid',
+                'errors': [{'reason': reason, 'message': 'FAKE_SECRET'}]}}).encode()
+            connection = Mock()
+            connection.getresponse.return_value = response
+            with patch.object(yt, 'PinnedHTTPS', return_value=connection), self.assertRaisesRegex(yt.SafeError, phrase) as caught:
+                yt.Google({yt.API_HOST: ['127.0.0.1']}).request('GET', yt.API_HOST, path, query={}, token='FAKE')
+            self.assertNotIn('FAKE_SECRET', str(caught.exception))
+            self.assertNotIn('bad.invalid', str(caught.exception))
+            connection.close.assert_called_once()
+        for body in (b'not json', b'[]', b'{"error":null}', b'x' * 65537,
+                     b'{"error":{"message":"commentsDisabled"}}'):
+            self.assertIsNone(yt.comment_read_error(path, 403, body))
+        body = b'{"error":{"errors":[{"reason":"commentsDisabled"}]}}'
+        self.assertIsNone(yt.comment_read_error('/youtube/v3/videos', 403, body))
+        self.assertIsNone(yt.comment_read_error(path, 401, body))
+
+    def test_comment_errors_cross_broker_and_mcp_as_safe_errors(self):
+        source = io.StringIO(json.dumps({'error': 'Comments are disabled for this video.'}) + '\n')
+        google = yt.Google({})
+        google.writer, google.reader = io.StringIO(), source
+        with self.assertRaisesRegex(yt.SafeError, 'Comments are disabled'):
+            google.request('GET', yt.API_HOST, '/youtube/v3/commentThreads', query={}, token='FAKE')
+        self.google.request.side_effect = yt.SafeError('Comments are disabled for this video.')
+        request = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                   'params': {'name': 'list_comments', 'arguments': {'channel_id': CHANNEL_A}}}
+        output = io.StringIO()
+        with patch.object(sys, 'stdin', io.StringIO(json.dumps(request) + '\n')), redirect_stdout(output):
+            yt.serve(self.youtube)
+        result = json.loads(output.getvalue())['result']
+        self.assertTrue(result['isError'])
+        self.assertEqual(result['content'][0]['text'], 'Comments are disabled for this video.')
 
 
 if __name__ == "__main__":

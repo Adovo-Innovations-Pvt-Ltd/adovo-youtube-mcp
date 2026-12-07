@@ -56,7 +56,9 @@ def validate(message):
     if any(not isinstance(v, (str, int)) or isinstance(v, bool) or len(str(v)) > 4096 for v in query.values()):
         raise SafeError("Invalid API parameter value.")
     if host == API_HOST:
-        if path.endswith("/channels"):
+        if path in ("/youtube/v3/commentThreads", "/youtube/v3/comments"):
+            _server.validate_comment_query(path, query)
+        elif path.endswith("/channels"):
             if query.get("part") not in ("id,snippet", "id,snippet,statistics,contentDetails"):
                 raise SafeError("Invalid channel fields.")
             if set(query) == {"part", "mine"} and query["mine"] == "true":
