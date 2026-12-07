@@ -14,6 +14,33 @@ Google does not return containsSyntheticMedia in videos.list. New metadata snaps
 
 Old title/description plans remain compatible. Attempted new plans only read on retry; completed plans return saved receipts. Readable fields are checked after the write, including unchanged supported parts. A future schedule that takes effect during read-only recovery can be recognized as the already approved public release. Deprecated location fields, brand-partner linking, playlist membership and other unsupported/studio-only settings are outside this metadata editor. Media, thumbnails and captions use their existing separate workflows.
 
+## Studio A/B testing restrictions
+
+An exact structured `UPDATE_TITLE_NOT_ALLOWED_DURING_TEST_AND_COMPARE` rejection
+means a title test blocks the metadata write. Thumbnail `403 forbidden` is
+ambiguous: an active thumbnail test, permissions or eligibility may cause it.
+Never tell the user that a test is confirmed from that thumbnail error alone.
+
+Rejected existing-video plans return `phase=blocked` as an MCP tool error with
+`reason_code`, `studio_url` and next steps. Direct the user to the selected
+channel/video in Studio, then Analytics → Reach → Manage test. They can let a
+test finish or explicitly stop it there. No test is stopped and no browser is
+opened automatically. If no test is active, check access and eligibility;
+ordinary inspection does not require reconnecting.
+
+After Studio inspection, an explicitly requested preparation can create a new
+plan from a known rejection. Obtain fresh approval before applying it. The old
+blocked plan is not reset, and uncertain attempts must never be bypassed this way.
+Blocked plans return the saved explanation on repeat, including after restart,
+without any Google call or token refresh. Review Studio before another prepared
+and approved edit; never reset state or force an old plan to resend. A rejection
+is not a successful receipt and is separate from an uncertain, unacknowledged
+attempt. Arbitrary provider messages are never relayed. This does not add a
+public API for creating, stopping or reading native A/B experiments.
+
+References: https://developers.google.com/youtube/data/reference/rest/v3/errors
+and https://support.google.com/youtube/answer/16391400 .
+
 ## Existing-video thumbnails and captions
 
 Version 1.4.0 adds get_video_captions, prepare_video_asset_update and apply_video_asset_update. Stage an owner-only JPEG/PNG thumbnail or UTF-8 timed SRT/VTT file in uploads. Prepare exactly one thumbnail_file OR an existing caption_id plus caption_file, with the explicit owned channel_id and video_id. Caption selection verifies the exact standard track belongs to the owned video; automatic tracks are rejected. The current caption must be serving. Preparation downloads its VTT contents for comparison; it uploads no media. Cue verification supports at most 8 MB of UTF-8 text, compares text and millisecond timings across SRT/VTT conversion, and does not compare presentation styling.
@@ -41,3 +68,26 @@ Apply the returned plan_id and confirmation_hash only after approval. This updat
 YouTube can populate defaultAudioLanguage when it was previously absent. Readback accepts and reports that newly added field in receipt.server_added_fields only after an attempted approved write. Existing audio-language values and all strict preflight comparisons remain protected; no language value is deliberately added to an approved update payload.
 
 After a write attempt, verification polls readback briefly. If YouTube still returns the before-state, apply_video_update returns phase=verifying; retry the same plan for more reads. It never repeats an attempted write. Unexpected metadata still stops verification. A saved completed receipt remains idempotent; preparing a fresh explicitly requested edit after a completed restore creates a fresh plan.
+
+
+## Channel descriptions and banners (v1.7.0)
+
+Use get_channel_branding for a selected saved channel, then prepare_channel_update
+with description OR an owner-only staged banner_file. Preparing uploads nothing.
+Review the exact channel, before/after, preserved fields, image hash and limits.
+Apply only with explicit approval for that metadata/file to www.googleapis.com;
+refresh uses oauth2.googleapis.com. Confirmation hashes bind content, not consent.
+Existing Publish & Manage access is required; no reconnection is started.
+
+Descriptions preserve other known writable branding fields and use ETags. Banner
+headers must be JPEG/PNG, 16:9, at least 2048x1152 and at most 6 MiB. YouTube
+validates decoded images. Banner uploads have no documented conditional-write
+precondition; a snapshot cannot prevent a concurrent edit during upload. Banner
+URL identity matching is not pixel, crop or CDN-propagation verification.
+
+An attempted plan never repeats its write. Retry verifying plans for reads only.
+Lost banner acknowledgments remain uncertain and require Studio inspection; do
+not prepare another plan to force a resend. Restoration needs a new plan and
+approval for exact original values/file; a prior exact update-and-restore
+approval may cover it. Do not claim exact restoration from a cropped rendition.
+The tools do not edit names, handles or profile images, or create channels.

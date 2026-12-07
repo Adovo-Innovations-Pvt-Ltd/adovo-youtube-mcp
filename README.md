@@ -1,18 +1,19 @@
 # Adovo YouTube MCP
 
 Manage connected YouTube channels from a local MCP host: read channel and video
-data, query Analytics, prepare private uploads, and apply reviewed video edits.
+data, query Analytics, prepare private uploads, and apply reviewed video and channel edits.
 Open source under the [MIT License](LICENSE).
 
-Version **1.6.4** fixes saved channel names in native Settings when Codex's tool
-inventory is stale. It retains the focused Add channel dialog and thirteen
-channel/video tools. The runtime uses Python's standard
+Version **1.7.0** adds reviewed channel-description and banner updates and clear
+Studio A/B-test error handling, alongside sixteen channel/video tools. It retains the channel-name fix
+and focused Add channel dialog. The runtime uses Python's standard
 library and requires **macOS with Python 3.11 or later**. It does not download
 dependencies or start Google sign-in during installation.
 
 | Capability | Tools |
 | --- | --- |
 | Connected channels and video data | `list_connections`, `get_channel`, `list_videos`, `get_video_details` |
+| Channel description and banner | `get_channel_branding`, `prepare_channel_update`, `apply_channel_update` |
 | Performance reports | `get_analytics` |
 | Uploads and publication progress | `prepare_publication`, `publish_publication`, `get_publication_status` |
 | Existing video metadata, tags, translations and supported settings | `prepare_video_update`, `apply_video_update` |
@@ -22,7 +23,7 @@ Publication and edits require an exact prepared plan and explicit approval for
 the selected channel, assets, metadata and Google destination. Connecting a
 channel does not authorize uploads. There is no delete tool.
 
-See the [v1.6.4 release notes](CHANGELOG.md#164--2026-12-06) and the
+See the [v1.7.0 release notes](CHANGELOG.md#170--2026-12-07) and the
 [upgrade and usage guide](docs/USAGE.md) for installation updates, examples,
 supported fields and verification limits.
 
@@ -109,8 +110,9 @@ Run the fake-only checks with an existing Python 3.11+ runtime:
 python3 -I -B tools/verify.py
 ```
 
-The suite verifies the exported file manifests and runs **145 offline tests**
-(95 connector/publication/update, 16 installer, 16 manager, 15 native-settings and 3 package-builder tests).
+The suite verifies the exported file manifests and runs **174 offline tests**
+(103 connector/publication/update, 16 installer, 16 manager, 15 native-settings,
+21 channel-branding and 3 package-builder tests).
 Tests use fake files, identities, grants and provider responses; they do not
 exercise Google or start sign-in. Use your required offline execution wrapper
 when your environment has one.
@@ -122,9 +124,9 @@ node plugins/adovo-youtube-mcp/skills/youtube-connect/tests/native_ui.cjs
 ```
 
 It exercises the MCP Apps bridge and dialog logic with a fake host and DOM. It
-does not assert browser layout or live Google consent. The v1.6.4 package retains
-the v1.6.0 connector payload unchanged; the new settings code lives in the plugin
-adapter and reuses existing protected authorizations.
+does not assert browser layout or live Google consent. The v1.7.0 connector adds
+fixed channel-branding operations. The installer recognizes the reviewed v1.6.0
+payload used by plugin versions v1.6.0–v1.6.4 and preserves existing authorizations.
 
 Metadata updates preserve unrequested supported fields, write only changed API
 parts, and use ownership, snapshot and ETag checks. Supported edits now include

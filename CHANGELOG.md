@@ -1,5 +1,76 @@
 # Changelog
 
+## 1.7.0 — 2026-12-07
+
+- Adds `get_channel_branding`, `prepare_channel_update` and `apply_channel_update`.
+  Prepare one channel description or staged JPEG/PNG banner at a time; review
+  the exact channel, before/after values, file hash and limits before approving.
+- Description updates preserve the other known writable branding fields and
+  use an ETag precondition. Unknown branding fields stop preparation for review.
+- Banner headers must describe a 16:9 image of at least 2048×1152 pixels, within
+  6 MiB. YouTube validates the decoded image. The exact staged file is rechecked
+  before transfer; uploads target the explicitly selected owned channel.
+- Journal each attempt before transfer. Repeated plans never repeat a write;
+  lost banner acknowledgments remain uncertain and require Studio inspection.
+  Banner URL readback is metadata evidence, not CDN pixel verification. The
+  upload endpoint has no documented conditional-write guarantee, so a snapshot
+  check cannot prevent a concurrent change during upload.
+- Adds no title, profile-image or channel-creation operation, scopes or provider
+  hosts. Existing Publish & Manage grants are reused without reconnecting.
+- Recognizes the reviewed v1.6.0 runtime during migration and tests preservation
+  of fake grants, configuration, staged media and pending plans. MIT licenses
+  and upstream attribution remain unchanged.
+- Explains Google's active-title-test rejection and links the selected video
+  to YouTube Studio. A thumbnail `403 forbidden` explains that an active test,
+  access or eligibility may be responsible; it does not claim a confirmed test.
+- Rejected existing-video plans retain a `blocked` result across restarts and
+  return an MCP tool error with Studio instructions. Repeating those plans
+  performs no Google request or token refresh. Provider messages are not echoed.
+
+### Upgrade and use
+
+Refresh the existing marketplace/plugin to v1.7.0, keeping the same plugin identity
+and connector folder. For desktop loaders using a compatibility package, rebuild
+it from this source and refresh that existing marketplace entry. Restart the MCP
+host to load the new code and sixteen-tool schema. Preserve `.private`, uploads,
+receipts and the configured OAuth client; do not reconnect compatible channels.
+See the [upgrade guide](docs/USAGE.md) and
+[desktop compatibility procedure](docs/CHANNEL_MANAGER.md#desktop-compatibility-package).
+
+Choose a channel from `list_connections`, then call `get_channel_branding`.
+Prepare `description` OR a staged `banner_file` with `prepare_channel_update`.
+Review the exact before/after values, preserved fields, file hash and limits;
+approve that transfer before calling `apply_channel_update`. Empty description
+clears it. Existing Publish & Manage access is required. The confirmation hash
+binds content and is not permission.
+
+For an A/B-test rejection, use the returned Studio link and open Analytics →
+Reach → Manage test. Let the test finish, or explicitly stop it in Studio.
+If no test is active, check access and eligibility. After inspection, an
+explicitly requested fresh preview can create a new plan requiring fresh
+approval; the rejected plan remains blocked. Native experiment creation,
+stopping and per-variant results are not exposed through these tools.
+
+### Validation and limits
+
+All **174 offline Python tests passed**: 103 connector/publication/update,
+16 installer, 16 manager, 15 native-settings, 21 channel-branding and 3 builder
+tests. Eight new checks cover video-write rejections, broker transport,
+sanitization, blocked retries and newly requested previews after rejection.
+Fake configuration/grant migration checks cover preservation of saved state.
+
+Channel-branding writes were tested with fake Google responses; this release
+does not claim a completed live branding write test. A/B errors were also tested
+offline, without changing videos or accessing saved authorizations. Banner URL
+verification cannot establish identical pixels or CDN propagation, and uploads
+have no documented conditional-write guarantee. Unknown or unacknowledged
+attempts retain the existing no-resend recovery rules.
+
+The source ZIP contains only reviewed public source, docs, licenses and fake test
+fixtures. It excludes working OAuth credentials, tokens, channel data, private
+media, reports, plans and receipts. Fresh installs require private local Google
+Desktop OAuth provisioning. MIT licensing and upstream attribution are retained.
+
 ## 1.6.4 — 2026-12-06
 
 - Releases Adovo's original code and documentation under the MIT License, with

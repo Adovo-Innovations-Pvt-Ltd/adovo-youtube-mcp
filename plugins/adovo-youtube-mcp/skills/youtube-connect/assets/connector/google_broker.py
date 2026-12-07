@@ -111,6 +111,8 @@ def serve(read_fd, write_fd):
                     result = {"data": PUB.handle_request(message["publication"], message["token"], message["arguments"], ROOT / "uploads", lambda: _server.PinnedHTTPS(API_HOST, google.addresses[API_HOST]))}
                 else:
                     result = {"data": google.request(**message)}
+            except PUB.VideoWriteBlocked as exc:
+                result = {"error": str(exc), "video_write_block": exc.code}
             except (SafeError, PUB.PublicationError) as exc:
                 result = {"error": str(exc)}
             except Exception:

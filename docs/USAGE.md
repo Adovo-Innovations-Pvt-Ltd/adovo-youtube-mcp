@@ -1,4 +1,4 @@
-# Upgrade and use v1.6.4
+# Upgrade and use v1.7.0
 
 The source and bundled plugin are open source under the [MIT License](../LICENSE).
 Third-party notices remain included with the connector.
@@ -8,12 +8,11 @@ package fetches no dependencies. See the [release notes](../CHANGELOG.md) for
 changes and the [README](../README.md#install-from-this-source-checkout) for
 fresh-install OAuth provisioning.
 
-v1.6.4 fixes newly added channel names displaying an internal Settings key when
-Codex has an older tool inventory. Rows now carry their current names and a
-fixed Saved status directly in the Settings response. It retains
-[native channel settings](CHANNEL_MANAGER.md), the desktop compatibility builder,
-and the existing connector and tools. Open Plugins → Adovo YouTube MCP → Settings
-to see saved channels and use Add channel inside Codex.
+v1.7.0 adds reviewed channel-description/banner updates and explains video edits
+blocked by Studio A/B tests. It retains the v1.6.4 channel-name fix,
+[native channel settings](CHANNEL_MANAGER.md) and desktop compatibility builder.
+Open Plugins → Adovo YouTube MCP → Settings to see saved channels and use
+Add channel inside Codex.
 Existing compatible authorizations are reused without reconnection.
 
 ## Upgrade an existing installation
@@ -56,8 +55,9 @@ code; adding another channel does not require a restart.
 
 After installing, ask: **“Check local setup and list my connected YouTube
 channels.”** Local connections use `list_connections` without contacting Google.
-Confirm the installed plugin manifest shows `1.6.4`; the
-`prepare_video_update` schema includes `tags` and the fields below. Online checks
+Confirm the installed plugin manifest shows `1.7.0`; the tool list includes
+`get_channel_branding`, `prepare_channel_update` and `apply_channel_update`, and
+`prepare_video_update` includes `tags` and the fields below. Online checks
 require authorization for the selected channel and Google destination.
 
 In Settings, verify that a recently added channel displays its saved name rather
@@ -88,6 +88,38 @@ The example client JSON is a placeholder, not working credentials. Installation
 does not start Google sign-in. Ask to connect a channel when ready, select View &
 Analytics or Publish & Manage, and confirm the exact returned channel. Each
 channel needs its own authorization.
+
+## Update a channel description or banner
+
+Select an exact channel from `list_connections`. Use `get_channel_branding` to
+read its current branding, then prepare **one** operation with
+`prepare_channel_update`: supply `description` OR a staged `banner_file`, alongside
+the exact `channel_id`. An empty description clears it.
+
+Banners must be at most 6 MiB with 16:9 dimensions of at least 2048×1152;
+2560×1440 is recommended. The local check validates image headers and YouTube
+validates the decoded image. Stage a regular owner-only JPEG/PNG file (mode 600)
+under the mode-700 uploads directory. Paths, URLs and symlinks are rejected.
+
+Review the channel, description before/after, preserved branding values, banner
+SHA-256 and verification limits. Only after approving that exact metadata/file
+transfer to `www.googleapis.com`, call `apply_channel_update` with the returned
+`channel_id`, `plan_id` and `confirmation_hash`. Any needed token refresh uses
+`oauth2.googleapis.com`. The hash binds content, not permission. Existing Publish
+& Manage access is required; the tools never start reconnection.
+
+Description writes preserve unrequested supported fields and use a snapshot and
+ETag check. Banner uploads have no documented conditional-write precondition:
+the snapshot check cannot guard against a change during upload. Banner readback
+compares Google image-identity URLs, ignoring size transformations and host
+aliases; it does not verify pixels, cropping or CDN propagation.
+
+For `verifying`, retry the same plan for reads only. A lost banner acknowledgment
+returns `uncertain`; inspect YouTube Studio before any new replacement plan.
+Attempted plans never resend writes. Restoration needs a fresh plan and approval
+for the exact original values/file. Keep the original banner file; a cropped CDN
+rendition is not an exact backup. Name, handle, profile image and channel creation
+are not supported.
 
 ## Edit an existing video
 
@@ -146,6 +178,33 @@ inspect YouTube Studio before further action; do not prepare another plan to
 force a resend. Missing synthetic-media acknowledgment cannot be recovered by a
 later video GET. Restoration is a new, explicitly reviewed edit after completion;
 the old synthetic-media flag cannot be reconstructed automatically.
+
+### A/B test and thumbnail permission errors
+
+If Google returns `UPDATE_TITLE_NOT_ALLOWED_DURING_TEST_AND_COMPARE`, the MCP
+explains that the metadata update was rejected because a title test is active.
+A thumbnail `403 forbidden` has several possible causes: an active thumbnail
+test, channel access or video eligibility. The MCP does not infer a confirmed
+test from that ambiguous response.
+
+These rejected existing-video plans return an MCP error containing `phase=blocked`,
+a fixed `reason_code`, `studio_url`, and instructions. Open the selected channel
+and video in Studio, then **Analytics → Reach → Manage test**. Let a test finish,
+or explicitly stop it there. If no test is active, check access and eligibility.
+Review the video before preparing and approving another update. A blocked plan
+never resends a write, including after a restart; repeating it returns the saved
+explanation without a Google request or token refresh. After inspecting Studio,
+an explicitly requested preparation creates a new plan, requiring fresh approval;
+the old blocked plan is not reset. Never do this to force an uncertain attempt
+to resend. Reconnecting is not
+required just to inspect a test. The MCP does not open Studio or stop tests
+automatically, and does not create or read native A/B experiments.
+
+Only recognized structured Google error reasons are classified; error messages,
+unknown errors and malformed response bodies are not echoed. Uncertain attempts
+without a rejection response retain their existing read-only recovery behavior.
+See Google's [API error reference](https://developers.google.com/youtube/data/reference/rest/v3/errors)
+and [Studio A/B testing guide](https://support.google.com/youtube/answer/16391400).
 
 ## Replace a thumbnail or existing caption
 

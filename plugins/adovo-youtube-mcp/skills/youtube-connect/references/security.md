@@ -17,3 +17,21 @@ Continue with Google in the manager, or an explicit chat Connect request, starts
 This public source distribution excludes Google OAuth app credentials. A maintainer provisions Desktop app configuration only in local private storage, outside version control. The example configuration is a placeholder, not a working client. A separately provisioned local distribution resource must be a regular file owned by the installing user; the installed configuration and every channel token remain owner-only under .private. Never include grants, receipts, media, account data or operational state in a repository or release.
 
 Refresh/access tokens and publication state remain in owner-only local plaintext files. Never echo or send them to the AI provider or unrelated services. The selected channel identities and tool results used in chat follow the operator's AI-client policies. Audits record hashes, selected identifiers and outcomes without credentials, OAuth codes, full authorization URLs or confidential payloads. Source review and sandboxing reduce risk; they do not guarantee vulnerability-free software.
+
+
+Version 1.7.0 extends the reviewed broker with fixed owned-channel branding reads,
+description PUTs and banner media uploads. Selected channel identity is checked
+with mine=true. Description writes preserve known writable fields and use ETags;
+unknown fields stop preparation. Banner files are local, owner-only, hash-bound
+and rechecked by the broker. No generic URL download or profile-image route is
+added. Writes require exact reviewed plans; journals are persisted before any
+transfer and attempted plans never resend. Banner uploads lack a documented
+conditional-write guarantee, and URL readback does not verify CDN pixels.
+The OAuth configuration, scopes and grant format are unchanged.
+
+Video-write error handling reads only bounded structured reason identifiers from
+error responses on the existing fixed endpoints. Only two local rejection codes
+cross the broker boundary; arbitrary provider messages, links and metadata do
+not. Studio links are built locally from the validated video ID and are not
+opened automatically. Blocked-plan journals contain the fixed local reason code,
+not provider bodies or credentials. No new host, scope or grant writer is added.

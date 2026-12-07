@@ -2,6 +2,7 @@
 import copy
 from datetime import datetime, timedelta, timezone
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -1110,6 +1111,151 @@ class PublicationTests(unittest.TestCase):
         self.update_fixture()
         with self.assertRaises(pub.PublicationError):
             self.publisher.prepare_update(CHANNEL, VIDEO, localizations={'en': {'title': 'Unapproved main change', 'description': ''}})
+
+
+    def test_title_test_error_is_sanitized_and_scoped_to_metadata_writes(self):
+        self.update_fixture()
+        arguments = {'video_id': VIDEO, 'etag': 'version-1', 'snippet': self.google.metadata['snippet']}
+        for field, row in (('errors', {'reason': 'UPDATE_TITLE_NOT_ALLOWED_DURING_TEST_AND_COMPARE'}),
+                           ('details', {'@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+                                        'reason': 'UPDATE_TITLE_NOT_ALLOWED_DURING_TEST_AND_COMPARE'})):
+            response = Mock(status=400)
+            response.read.return_value = json.dumps({'error': {'message': 'FAKE_SECRET https://evil.invalid', field: [row]}}).encode()
+            connection = Mock()
+            connection.getresponse.return_value = response
+            with self.assertRaises(pub.VideoWriteBlocked) as caught:
+                pub.handle_request('update_snippet', 'FAKE', arguments, self.uploads, lambda: connection)
+            self.assertEqual(caught.exception.code, 'title_test_active')
+            self.assertIn('title A/B test', str(caught.exception))
+            self.assertEqual(caught.exception.result['studio_url'], 'https://studio.youtube.com/video/' + VIDEO + '/edit')
+            self.assertNotIn('FAKE_SECRET', str(caught.exception))
+            self.assertNotIn('evil.invalid', str(caught.exception))
+            connection.request.assert_called_once()
+            connection.close.assert_called_once()
+
+    def test_thumbnail_forbidden_explains_ambiguity_without_claiming_an_active_test(self):
+        value = pub.asset(self.uploads, 'cover.png', kind='thumbnail')
+        response = Mock(status=403)
+        response.read.return_value = b'{"error":{"message":"FAKE_SECRET","errors":[{"reason":"forbidden"}]}}'
+        connection = Mock()
+        connection.getresponse.return_value = response
+        with self.assertRaises(pub.VideoWriteBlocked) as caught:
+            pub.handle_request('thumbnail', 'FAKE', {'video_id': VIDEO, 'file': value}, self.uploads, lambda: connection)
+        result = caught.exception.result
+        self.assertEqual(result['reason_code'], 'thumbnail_forbidden')
+        self.assertIn('one possible cause', result['message'])
+        self.assertIn('channel access or video eligibility', result['message'])
+        self.assertIn('Manage test', result['next'])
+        self.assertNotIn('FAKE_SECRET', str(caught.exception))
+        self.assertTrue(result['write_rejected'])
+        self.assertFalse(result['retryable'])
+
+    def test_unrelated_or_malformed_provider_errors_remain_generic(self):
+        self.update_fixture()
+        args = {'video_id': VIDEO, 'etag': 'version-1', 'snippet': self.google.metadata['snippet']}
+        cases = [(403, b'{"error":{"errors":[{"reason":"forbidden"}]}}'),
+                 (400, b'{"error":{"message":"UPDATE_TITLE_NOT_ALLOWED_DURING_TEST_AND_COMPARE FAKE_SECRET"}}'),
+                 (400, b'{"error":{"errors":"UPDATE_TITLE_NOT_ALLOWED_DURING_TEST_AND_COMPARE"}}'),
+                 (400, b'{"error":{"details":[{"reason":"UPDATE_TITLE_NOT_ALLOWED_DURING_TEST_AND_COMPARE"}]}}'),
+                 (400, b'not JSON FAKE_SECRET'), (400, b'null'), (400, b'{"error":[]}'),
+                 (400, b'FAKE_SECRET' * 7000),
+                 (429, b'{"error":{"errors":[{"reason":"UPDATE_TITLE_NOT_ALLOWED_DURING_TEST_AND_COMPARE"}]}}')]
+        for status, body in cases:
+            with self.subTest(status=status, body_prefix=body[:30]):
+                response = Mock(status=status)
+                response.read.return_value = body
+                connection = Mock()
+                connection.getresponse.return_value = response
+                with self.assertRaises(pub.PublicationError) as caught:
+                    pub.handle_request('update_snippet', 'FAKE', args, self.uploads, lambda: connection)
+                self.assertNotIsInstance(caught.exception, pub.VideoWriteBlocked)
+                self.assertNotIn('FAKE_SECRET', str(caught.exception))
+        body = b'{"error":{"errors":[{"reason":"forbidden"}]}}'
+        for reason in ('quotaExceeded', 'insufficientPermissions'):
+            self.assertIsNone(pub.video_error_code('thumbnail', {}, 403, body.replace(b'forbidden', reason.encode())))
+        title = b'{"error":{"errors":[{"reason":"UPDATE_TITLE_NOT_ALLOWED_DURING_TEST_AND_COMPARE"}]}}'
+        self.assertIsNone(pub.video_error_code('channel_description', {}, 400, title))
+        self.assertIsNone(pub.video_error_code('update_metadata', {'metadata': {'status': {}}}, 400, title))
+
+    def test_rejected_title_plans_keep_the_reason_without_retrying_or_refreshing(self):
+        for combined in (False, True):
+            with self.subTest(combined=combined):
+                plan = self.update_fixture()
+                if combined:
+                    plan = self.publisher.prepare_update(CHANNEL, VIDEO, title='Other title', embeddable=True)
+                before = copy.deepcopy((self.google.metadata, self.google.final_status))
+                grant = (self.private / (CHANNEL + '.json')).read_bytes()
+                remote = self.google.publication
+                rejected = []
+                def reject(operation, token, arguments):
+                    if operation in ('update_snippet', 'update_metadata'):
+                        rejected.append(operation)
+                        raise pub.VideoWriteBlocked('title_test_active', VIDEO)
+                    return remote(operation, token, arguments)
+                with patch.object(self.google, 'publication', side_effect=reject):
+                    result = self.apply_update(plan)
+                    self.assertEqual(result['phase'], 'blocked')
+                    self.assertNotIn('receipt', result)
+                    self.assertEqual(result['reason_code'], 'title_test_active')
+                    self.assertEqual(rejected, ['update_metadata' if combined else 'update_snippet'])
+                restarted = pub.Publisher(self.youtube, self.private, self.uploads, yt.private_read, yt.private_write)
+                with patch.object(self.youtube, 'access_token', side_effect=AssertionError('No token refresh on a blocked plan')), \
+                     patch.object(self.google, 'publication', side_effect=AssertionError('No retry traffic')), \
+                     patch.object(self.google, 'request', side_effect=AssertionError('No retry traffic')):
+                    self.assertEqual(restarted.apply_update(CHANNEL, plan['plan_id'], plan['confirmation_hash']), result)
+                self.assertEqual((self.google.metadata, self.google.final_status), before)
+                self.assertEqual((self.private / (CHANNEL + '.json')).read_bytes(), grant)
+                state = yt.private_read(self.publisher.update_paths(plan['plan_id'])[1])
+                self.assertEqual(state, {'phase': 'blocked', 'reason_code': 'title_test_active'})
+                fresh_args = {'title': 'Other title', 'embeddable': True} if combined else {'title': 'Updated title', 'description': 'Updated description'}
+                fresh = self.publisher.prepare_update(CHANNEL, VIDEO, **fresh_args)
+                self.assertNotEqual(fresh['plan_id'], plan['plan_id'])
+                self.assertEqual(fresh['phase'], 'prepared')
+                self.assertEqual(fresh['review'], plan['review'])
+                self.assertEqual(self.apply_update(plan), result)
+                self.assertEqual(rejected, ['update_metadata' if combined else 'update_snippet'])
+
+    def test_rejected_thumbnail_plan_is_blocked_instead_of_uncertain_and_never_resends(self):
+        plan = self.asset_fixture('thumbnail')
+        before = copy.deepcopy((self.google.metadata, self.google.final_status))
+        grant = (self.private / (CHANNEL + '.json')).read_bytes()
+        remote = self.google.publication
+        rejected = []
+        def reject(operation, token, arguments):
+            if operation == 'thumbnail':
+                rejected.append(operation)
+                raise pub.VideoWriteBlocked('thumbnail_forbidden', VIDEO)
+            return remote(operation, token, arguments)
+        with patch.object(self.google, 'publication', side_effect=reject):
+            result = self.apply_asset(plan)
+        self.assertEqual(result['phase'], 'blocked')
+        self.assertNotIn('receipt', result)
+        restarted = pub.Publisher(self.youtube, self.private, self.uploads, yt.private_read, yt.private_write)
+        with patch.object(self.youtube, 'access_token', side_effect=AssertionError('No refresh')), \
+             patch.object(self.google, 'publication', side_effect=AssertionError('No resend')):
+            self.assertEqual(restarted.apply_asset_update(CHANNEL, plan['plan_id'], plan['confirmation_hash']), result)
+        self.assertEqual(rejected, ['thumbnail'])
+        self.assertEqual((self.google.metadata, self.google.final_status), before)
+        self.assertFalse(self.google.thumbnail)
+        self.assertEqual((self.private / (CHANNEL + '.json')).read_bytes(), grant)
+        fresh = self.publisher.prepare_asset_update(CHANNEL, VIDEO, thumbnail_file='cover.png')
+        self.assertNotEqual(fresh['plan_id'], plan['plan_id'])
+        self.assertEqual(fresh['phase'], 'prepared')
+        self.assertEqual(fresh['review'], plan['review'])
+        self.assertEqual(self.apply_asset(plan), result)
+        self.assertFalse(self.google.thumbnail)
+
+    def test_mcp_marks_blocked_result_as_an_error_with_studio_guidance(self):
+        self.update_fixture()
+        result = {'plan_id': 'a' * 64, **pub.video_write_block('title_test_active', VIDEO)}
+        request = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'apply_video_update', 'arguments': {}}}
+        output = io.StringIO()
+        with patch.object(yt.sys, 'stdin', io.StringIO(json.dumps(request) + '\n')), \
+             patch.object(yt.sys, 'stdout', output), patch.object(yt, 'tool_call', return_value=result):
+            yt.serve(self.youtube)
+        response = json.loads(output.getvalue())['result']
+        self.assertTrue(response['isError'])
+        self.assertEqual(json.loads(response['content'][0]['text']), result)
 
 
 if __name__ == '__main__':

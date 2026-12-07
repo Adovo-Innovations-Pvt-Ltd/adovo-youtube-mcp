@@ -100,7 +100,8 @@ or browser session storage. Opening it starts no Google consent. A local stdio
 supervisor validates fixed UI operations and delegates to existing contained
 helpers; it does not perform Google HTTP calls or read token values itself.
 
-The v1.6.0 contained connector payload is unchanged. Channel names, IDs and saved
+Version 1.7.0 adds reviewed branding operations to the contained connector.
+The Settings and connection flow retain their existing boundaries. Channel names, IDs and saved
 access levels are displayed locally; access and refresh tokens never reach the
 dialog. There are no remote assets, analytics or downloads. Tokens remain
 owner-only local plaintext in the existing connector; permissions do not encrypt them.

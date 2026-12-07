@@ -139,10 +139,10 @@ class ConnectorTests(unittest.TestCase):
                 self.assertEqual(list(Path(temporary).iterdir()), [])
 
     def test_read_only_catalog_and_validation(self):
-        self.assertEqual(len(yt.TOOLS), 13)
+        self.assertEqual(len(yt.TOOLS), 16)
         for definition in yt.TOOLS:
-            self.assertEqual(definition["annotations"]["readOnlyHint"], definition['name'] not in ('prepare_publication', 'publish_publication', 'prepare_video_update', 'apply_video_update', 'prepare_video_asset_update', 'apply_video_asset_update'))
-            self.assertEqual(definition["annotations"]["destructiveHint"], definition['name'] in ('publish_publication', 'apply_video_update', 'apply_video_asset_update'))
+            self.assertEqual(definition["annotations"]["readOnlyHint"], definition['name'] not in ('prepare_publication', 'publish_publication', 'prepare_video_update', 'apply_video_update', 'prepare_video_asset_update', 'apply_video_asset_update', 'prepare_channel_update', 'apply_channel_update'))
+            self.assertEqual(definition["annotations"]["destructiveHint"], definition['name'] in ('publish_publication', 'apply_video_update', 'apply_video_asset_update', 'apply_channel_update'))
             if definition["name"] != "list_connections":
                 self.assertIn("channel_id", definition["inputSchema"]["required"])
         for arguments in ({}, {"channel_id": "../../token"}, {"channel_id": CHANNEL_A, "max_results": True},
@@ -271,6 +271,46 @@ class ConnectorTests(unittest.TestCase):
                 yt.Google({yt.TOKEN_HOST: ["192.0.2.1"]}).request("POST", yt.TOKEN_HOST, "/token", form={"code": "FAKE_SECRET"})
         self.assertNotIn("FAKE_SECRET", str(error.exception))
 
+    def test_broker_and_proxy_preserve_only_the_allowed_title_test_rejection(self):
+        arguments = {'video_id': VIDEO, 'etag': 'version-1', 'snippet': {'title': 'Fake title', 'description': '', 'categoryId': '22'}}
+        message = {'publication': 'update_snippet', 'token': 'FAKE_TOKEN', 'arguments': arguments}
+        response = Mock(status=400)
+        response.read.return_value = b'{"error":{"message":"FAKE_SECRET","errors":[{"reason":"UPDATE_TITLE_NOT_ALLOWED_DURING_TEST_AND_COMPARE"}]}}'
+        connection = Mock()
+        connection.getresponse.return_value = response
+        with tempfile.TemporaryFile(mode='w+') as incoming, tempfile.TemporaryFile(mode='w+') as outgoing:
+            incoming.write(json.dumps(message) + '\n')
+            incoming.flush()
+            incoming.seek(0)
+            with patch.object(broker.socket, 'getaddrinfo', return_value=[(None, None, None, None, ('192.0.2.1', 443))]), \
+                 patch.object(broker._server, 'PinnedHTTPS', return_value=connection):
+                broker.serve(os.dup(incoming.fileno()), os.dup(outgoing.fileno()))
+            outgoing.seek(0)
+            wire = outgoing.read()
+        value = json.loads(wire)
+        self.assertEqual(value['video_write_block'], 'title_test_active')
+        self.assertNotIn('FAKE_SECRET', wire)
+        self.assertNotIn('FAKE_TOKEN', wire)
+        google = yt.Google({})
+        google.writer, google.reader = io.StringIO(), io.StringIO(wire)
+        with self.assertRaises(yt.PUB.VideoWriteBlocked) as caught:
+            google.publication('update_snippet', 'FAKE_TOKEN', arguments)
+        self.assertIn('Manage test', str(caught.exception))
+        self.assertEqual(caught.exception.result['reason_code'], 'title_test_active')
+        self.assertIn('/video/' + VIDEO + '/edit', str(caught.exception))
+        connection.request.assert_called_once()
+
+    def test_publication_proxy_rejects_unknown_or_wrong_operation_block_codes(self):
+        cases = [('unrecognized', 'update_snippet', {'video_id': VIDEO, 'etag': 'version-1',
+                  'snippet': {'title': 'Fake title', 'description': '', 'categoryId': '22'}}),
+                 ('title_test_active', 'video_status', {'video_id': VIDEO})]
+        for code, operation, arguments in cases:
+            google = yt.Google({})
+            google.writer = io.StringIO()
+            google.reader = io.StringIO(json.dumps({'error': 'Safe fallback', 'video_write_block': code}) + '\n')
+            with self.assertRaises(yt.SafeError):
+                google.publication(operation, 'FAKE_TOKEN', arguments)
+
     def test_fail_closed_profiles(self):
         offline = launcher.profile(Path("/private/tmp/test"))
         self.assertIn("(deny default)", offline)
@@ -332,7 +372,7 @@ class ConnectorTests(unittest.TestCase):
         results = [json.loads(line) for line in process.stdout.splitlines()]
         self.assertEqual(len(results), 5)
         self.assertEqual(results[0]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual(len(results[1]["result"]["tools"]), 13)
+        self.assertEqual(len(results[1]["result"]["tools"]), 16)
         self.assertEqual(json.loads(results[2]["result"]["content"][0]["text"])["channels"], [])
         self.assertTrue(results[3]["result"]["isError"])
         self.assertTrue(results[4]["result"]["isError"])

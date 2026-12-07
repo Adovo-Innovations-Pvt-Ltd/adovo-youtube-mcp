@@ -13,9 +13,9 @@ This is the bundled onboarding for the single **Adovo YouTube MCP** plugin. User
 
 Read [references/security.md](references/security.md) and review/recheck the package hashes before executing its code. User confidentiality and execution policies take precedence. Scripts use standard libraries, no dependency fetching or telemetry. Use an existing absolute Python 3.11+ executable; do not silently download a runtime.
 
-Version 1.6.2 supports native settings in a local compatibility package around the unchanged v1.6.0 connector payload. Existing compatible grants are reused. Older recognized runtime upgrades preserve configuration and saved work. Explicit `install --allow-unconfigured` can prepare a fresh runtime before local OAuth provisioning; it never starts sign-in or grants channel access. If the plugin page shows only Skills and no MCP, check the host's parsed plugin metadata rather than assuming it is a page-refresh problem. The source repository's tools/build_local_plugin.py creates a reviewed compatibility package with explicit local startup paths; it copies no grants or credentials. Keep the same marketplace/plugin ID when switching its source to that package.
+Version 1.7.0 retains native settings and adds reviewed channel-branding operations and clear video A/B-test rejection handling. Existing compatible grants are reused. Older recognized runtime upgrades preserve configuration and saved work. Explicit `install --allow-unconfigured` can prepare a fresh runtime before local OAuth provisioning; it never starts sign-in or grants channel access. If the plugin page shows only Skills and no MCP, check the host's parsed plugin metadata rather than assuming it is a page-refresh problem. The source repository's tools/build_local_plugin.py creates a reviewed compatibility package with explicit local startup paths; it copies no grants or credentials. Keep the same marketplace/plugin ID when switching its source to that package.
 
-The plugin's mcp.json registers all thirteen tools and its bin/start prepares the local server without sign-in. In this bundled layout the helper automatically uses plugin-managed registration and does not edit global Codex settings or create a duplicate standalone server. Run `scripts/setup.py plan` with an existing Python using `-I -B` for local state and update/provisioning status. On a requested setup, run `scripts/setup.py install --allow-unconfigured` only if needed. Its worker runs in a deny-network macOS sandbox and preserves existing channel tokens. Never invoke the internal --worker flag directly. If a fresh release lacks app configuration, report the provisioning requirement; never extract another installation's credentials to work around it. The unconfigured manager can display an empty list, with Add channel disabled until local provisioning.
+The plugin's mcp.json registers all sixteen tools and its bin/start prepares the local server without sign-in. In this bundled layout the helper automatically uses plugin-managed registration and does not edit global Codex settings or create a duplicate standalone server. Run `scripts/setup.py plan` with an existing Python using `-I -B` for local state and update/provisioning status. On a requested setup, run `scripts/setup.py install --allow-unconfigured` only if needed. Its worker runs in a deny-network macOS sandbox and preserves existing channel tokens. Never invoke the internal --worker flag directly. If a fresh release lacks app configuration, report the provisioning requirement; never extract another installation's credentials to work around it. The unconfigured manager can display an empty list, with Add channel disabled until local provisioning.
 
 Use `scripts/setup.py connections` for a local-only handshake and connection list. The helper uses the connector's own offline launcher containment. A running MCP discovers newly saved channels without restarting. If this chat has not loaded the plugin's native tools, use the helper for connections/checks. A new chat can load newly installed tools later; do not require an app restart or a new chat between channel connections. Do not automate Codex app control if the environment forbids it. Provisioning the release's client before the server starts enables its contained Google broker, so connecting the first channel does not require an additional broker restart.
 
@@ -59,6 +59,20 @@ After a denial, timeout or cancellation, preserve previous connections, report t
 Each selected channel gets its own local authorization; do not promise that one consent connects every channel under a Google account. Once connected, the MCP can use all saved channels with an explicit channel_id.
 
 ## After connecting
+
+Version 1.7.0 adds get_channel_branding, prepare_channel_update and
+apply_channel_update. Read references/publication.md before channel writes.
+Select an exact saved channel and prepare one description OR staged banner at
+a time. Show before/after, preserved fields, banner file/hash and limits; apply
+only after destination-and-data approval for www.googleapis.com and any needed
+OAuth refresh at oauth2.googleapis.com. Reuse existing Publish & Manage grants;
+do not start consent or replace a grant to run a test. Hashes bind content, not
+permission. Attempted plans perform reads only on retry. A lost banner
+acknowledgment is uncertain; inspect Studio and never prepare another plan to
+force a resend. Banner URL matching is not pixel/CDN verification, and uploads
+have no documented conditional-write precondition. Restore from exact reviewed
+original text/file using a fresh plan; existing explicit update-and-restore
+approval can cover it. A cropped CDN rendition is not an exact banner backup.
 
 Version 1.5.2 extends prepare_video_update/apply_video_update to tags, category, metadata/audio languages, privacy/schedule, license, embedding/statistics flags, audience/disclosures, localizations and recording date. Show the complete before/after review and obtain exact destination/data approval, including any visibility change or scheduled release. Empty tags/localizations clear those complete collections; omitted fields are preserved. Keep synthetic_media untouched unless the user explicitly specifies the disclosure: its previous value is unreadable, and only the write response can acknowledge it. An uncertain acknowledgment must never trigger another write. See the existing-video metadata section in references/publication.md for restrictions.
 

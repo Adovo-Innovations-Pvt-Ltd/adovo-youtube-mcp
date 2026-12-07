@@ -13,7 +13,9 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import time
+import zlib
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 PUBLISH_SCOPE = 'https://www.googleapis.com/auth/youtube.force-ssl'
@@ -22,6 +24,10 @@ VIDEO_ID = re.compile(r'[A-Za-z0-9_-]{11}\Z')
 CAPTION_ID = re.compile(r'[A-Za-z0-9_-]{1,200}\Z')
 ASSET_NAME = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9_.-]{0,180}\Z')
 LANGUAGE = re.compile(r'[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*\Z')
+CHANNEL_ID = re.compile(r'UC[A-Za-z0-9_-]{22}\Z')
+BRANDING_FIELDS = {'description', 'keywords', 'country', 'defaultLanguage',
+                   'trackingAnalyticsAccountId', 'unsubscribedTrailer'}
+BRANDING_PARTS = 'id,snippet,brandingSettings,status,localizations'
 STATUS_FIELDS = {'privacyStatus', 'license', 'embeddable', 'publicStatsViewable',
                  'selfDeclaredMadeForKids', 'containsSyntheticMedia'}
 SNIPPET_FIELDS = {'title', 'description', 'tags', 'categoryId', 'defaultLanguage', 'defaultAudioLanguage'}
@@ -39,6 +45,64 @@ EDIT_FIELDS = {
 
 class PublicationError(Exception):
     pass
+
+
+VIDEO_WRITE_BLOCKS = {
+    'title_test_active': 'YouTube rejected the video metadata update because a title A/B test (Test & Compare) is active.',
+    'thumbnail_forbidden': 'YouTube rejected the thumbnail update. An active thumbnail A/B test is one possible cause; channel access or video eligibility can also cause this error. The error does not identify which cause applies.',
+}
+
+
+def video_write_block(code, video_id):
+    require(isinstance(code, str) and code in VIDEO_WRITE_BLOCKS and isinstance(video_id, str) and VIDEO_ID.fullmatch(video_id),
+            'Invalid video write rejection.')
+    return {'phase': 'blocked', 'reason_code': code, 'message': VIDEO_WRITE_BLOCKS[code],
+            'studio_url': 'https://studio.youtube.com/video/' + video_id + '/edit',
+            'write_rejected': True, 'retryable': False,
+            'next': 'Open the selected channel and video in YouTube Studio, then Analytics > Reach > Manage test. Let an active test finish, or explicitly stop it in Studio. If no test is active, check channel access and video eligibility. Review the video before preparing and approving another update. This plan will not resend the write; reconnecting is not required just to inspect the test.'}
+
+
+class VideoWriteBlocked(PublicationError):
+    def __init__(self, code, video_id):
+        self.code = code
+        self.result = video_write_block(code, video_id)
+        super().__init__(self.result['message'] + ' ' + self.result['next'] + ' ' + self.result['studio_url'])
+
+
+def video_block_applies(code, operation, args):
+    if code == 'thumbnail_forbidden':
+        return operation == 'thumbnail'
+    if code == 'title_test_active':
+        return operation == 'update_snippet' or operation == 'update_metadata' and 'snippet' in args.get('metadata', {})
+    return False
+
+
+def video_error_code(operation, args, status, body):
+    if status not in (400, 403) or len(body) > 64 * 1024:
+        return None
+    try:
+        error = json.loads(body).get('error')
+    except (ValueError, AttributeError, RecursionError):
+        return None
+    if not isinstance(error, dict):
+        return None
+    reasons = set()
+    for field in ('errors', 'details'):
+        rows = error.get(field, [])
+        if not isinstance(rows, list):
+            continue
+        for row in rows[:50]:
+            if not isinstance(row, dict) or field == 'details' and row.get('@type') != 'type.googleapis.com/google.rpc.ErrorInfo':
+                continue
+            reason = row.get('reason')
+            if isinstance(reason, str):
+                reasons.add(reason)
+    code = None
+    if status == 400 and 'UPDATE_TITLE_NOT_ALLOWED_DURING_TEST_AND_COMPARE' in reasons:
+        code = 'title_test_active'
+    elif status == 403 and 'forbidden' in reasons:
+        code = 'thumbnail_forbidden'
+    return code if video_block_applies(code, operation, args) else None
 
 
 def require(condition, message):
@@ -113,6 +177,69 @@ def validate_status(status, *, schedule=True):
         timestamp(status['publishAt'], future=True)
 
 
+def banner_dimensions(data):
+    width = height = 0
+    if data.startswith(b'\x89PNG\r\n\x1a\n'):
+        require(len(data) >= 33 and data[8:16] == b'\x00\x00\x00\rIHDR', 'Invalid PNG banner header.')
+        require(zlib.crc32(data[12:29]) == int.from_bytes(data[29:33], 'big'), 'Invalid PNG banner header checksum.')
+        width, height = struct.unpack('>II', data[16:24])
+    elif data.startswith(b'\xff\xd8'):
+        offset = 2
+        while offset < len(data):
+            require(data[offset] == 255, 'Invalid JPEG banner header.')
+            while offset < len(data) and data[offset] == 255:
+                offset += 1
+            require(offset < len(data), 'Incomplete JPEG banner header.')
+            marker = data[offset]
+            offset += 1
+            if marker in (0x01, *range(0xD0, 0xD9)):
+                continue
+            require(marker not in (0xD9, 0xDA) and offset + 2 <= len(data), 'JPEG banner dimensions are unavailable.')
+            length = int.from_bytes(data[offset:offset + 2], 'big')
+            require(length >= 2 and offset + length <= len(data), 'Incomplete JPEG banner segment.')
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                require(length >= 8, 'Invalid JPEG banner dimensions.')
+                height, width = struct.unpack('>HH', data[offset + 3:offset + 7])
+                break
+            offset += length
+    require(width >= 2048 and height >= 1152 and width * 9 == height * 16,
+            'Banners need a JPEG or PNG header with a 16:9 image of at least 2048 × 1152 pixels.')
+    return {'width': width, 'height': height}
+
+
+def branding_snapshot(channel):
+    branding = channel.get('brandingSettings', {})
+    fields = branding.get('channel', {})
+    require(isinstance(fields, dict) and not set(fields) - BRANDING_FIELDS - {'title'},
+            'Unrecognized channel branding fields require review before updating.')
+    return {'title': channel.get('snippet', {}).get('title', ''),
+            'channel': {key: deepcopy(value) for key, value in fields.items() if key in BRANDING_FIELDS},
+            'banner_url': branding.get('image', {}).get('bannerExternalUrl', ''),
+            'status': deepcopy(channel.get('status', {})),
+            'localizations': deepcopy(channel.get('localizations', {}))}
+
+
+def same_branding(actual, expected, *, without_banner=False):
+    def normalized(value):
+        value = deepcopy(value)
+        value['channel'].setdefault('description', '')
+        value['channel'].setdefault('defaultLanguage', 'en')
+        if without_banner:
+            value.pop('banner_url', None)
+        return value
+    return normalized(actual) == normalized(expected)
+
+
+def banner_key(url):
+    require(isinstance(url, str) and 0 < len(url) <= 8192, 'YouTube did not return a usable banner URL.')
+    parsed = urlsplit(url)
+    require(parsed.scheme == 'https' and not parsed.username and not parsed.password and
+            parsed.port in (None, 443) and not parsed.fragment and
+            any((parsed.hostname or '').endswith('.' + host) for host in ('googleusercontent.com', 'ggpht.com')),
+            'YouTube returned an unrecognized banner URL; inspect the channel before continuing.')
+    return re.split(r'=(?:w|s)\d', parsed.path, maxsplit=1)[0]
+
+
 def asset(uploads, name, *, kind, expected=None, full_hash=True):
     require(isinstance(name, str) and ASSET_NAME.fullmatch(name) and not name.startswith('.') and '..' not in name, 'Use a staged asset filename, without directories.')
     require(not uploads.is_symlink() and uploads.is_dir() and stat.S_IMODE(uploads.stat().st_mode) == 0o700, 'The uploads directory must be local and owner-only (700).')
@@ -127,10 +254,14 @@ def asset(uploads, name, *, kind, expected=None, full_hash=True):
         if kind == 'video':
             require(extension in ('.mp4', '.mov', '.webm', '.mkv', '.m4v') and 0 < info.st_size <= 256 * 1024**3, 'Use a non-empty supported video file, at most 256 GB.')
             mime = 'application/octet-stream'
-        elif kind == 'thumbnail':
+        elif kind in ('thumbnail', 'banner'):
             signature = handle.read(12)
             mime = 'image/png' if signature.startswith(b'\x89PNG\r\n\x1a\n') else 'image/jpeg' if signature.startswith(b'\xff\xd8\xff') else None
-            require(mime and info.st_size <= 50 * 1024**2, 'Use a JPEG or PNG cover, at most 50 MB.')
+            limit = 6 * 1024**2 if kind == 'banner' else 50 * 1024**2
+            require(mime and info.st_size <= limit, 'Use a JPEG or PNG image within the allowed size limit.')
+            if kind == 'banner':
+                handle.seek(0)
+                banner_dimensions(handle.read())
         else:
             require(extension in ('.srt', '.vtt') and 0 < info.st_size <= 100 * 1024**2, 'Captions need a timed SRT or VTT file, at most 100 MB. Untimed transcript auto-sync is unavailable.')
             try:
@@ -391,6 +522,123 @@ class Publisher:
         require(matches[0]['snippet'].get('trackKind') == 'standard', 'Only existing standard caption tracks can be replaced.')
         return matches[0]
 
+    def branding_channel(self, channel_id, token):
+        require(isinstance(channel_id, str) and CHANNEL_ID.fullmatch(channel_id), 'Invalid channel ID.')
+        rows = self.youtube.google.publication('channel_branding', token, {'channel_id': channel_id}).get('items', [])
+        require(len(rows) == 1 and rows[0].get('id') == channel_id,
+                'The access token does not belong to the selected channel.')
+        return rows[0]
+
+    def channel_branding(self, channel_id):
+        channel = self.branding_channel(channel_id, self.youtube.access_token(channel_id))
+        return {'channel_id': channel_id, 'etag': channel.get('etag'), **branding_snapshot(channel)}
+
+    def branding_paths(self, plan_id):
+        self.paths(plan_id)
+        return self.private / ('brandingplan-' + plan_id + '.json'), self.private / ('brandingstate-' + plan_id + '.json')
+
+    def prepare_channel_update(self, channel_id, description=None, banner_file=None):
+        require((description is not None) != (banner_file is not None),
+                'Prepare exactly one channel description or banner update at a time.')
+        if description is not None:
+            text(description, 1000, 'channel description')
+        staged = asset(self.uploads, banner_file, kind='banner') if banner_file is not None else None
+        channel = self.branding_channel(channel_id, self.youtube.access_token(channel_id))
+        before = branding_snapshot(channel)
+        after = deepcopy(before)
+        operation = 'description' if description is not None else 'banner'
+        limits = []
+        if description is not None:
+            after['channel']['description'] = description
+            language = before['channel'].get('defaultLanguage')
+            alias = {'title': before['title'], 'description': before['channel'].get('description', '')}
+            if language and before['localizations'].get(language) == alias:
+                after['localizations'][language] = {**alias, 'description': description}
+            changed = [] if same_branding(before, after) else ['description']
+        else:
+            after['banner_url'] = None
+            changed = ['banner']
+            limits = ['Banner uploads have no documented conditional-write precondition. A snapshot check cannot prevent a concurrent change during upload.',
+                      'Verification checks the upload acknowledgment, Google image identity URL and preserved metadata, not CDN pixels or propagation.',
+                      'An uncertain banner attempt is never resent. Inspect YouTube Studio before any new replacement plan.']
+        review = {'format': 'channel-branding-v1', 'channel_id': channel_id, 'channel_title': before['title'],
+                  'channel_url': 'https://www.youtube.com/channel/' + channel_id,
+                  'operation': operation, 'etag': channel.get('etag'), 'before': before, 'after': after,
+                  'changed_fields': changed, 'banner': staged, 'verification_limits': limits}
+        validate_request('channel_description' if operation == 'description' else 'channel_banner', 'PREVIEW',
+                         {'channel_id': channel_id, 'branding': after['channel'], 'etag': review['etag']} if operation == 'description' else
+                         {'channel_id': channel_id, 'file': staged})
+        confirmation = hashlib.sha256(json.dumps(review, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        plan_id = hashlib.sha256(('channel-branding\n' + confirmation).encode()).hexdigest()
+        plan_path, state_path = self.branding_paths(plan_id)
+        with self.locked(hashlib.sha256(('channel-branding-lock\n' + channel_id).encode()).hexdigest()):
+            if not state_path.exists():
+                self.write(plan_path, {'review': review, 'confirmation_hash': confirmation})
+                self.write(state_path, {'phase': 'prepared'})
+        return {'plan_id': plan_id, 'confirmation_hash': confirmation, 'review': review,
+                'phase': self.read(state_path)['phase'],
+                'next': 'Review the exact channel, before/after values, banner hash and limits. Apply only after explicit approval for this transfer to Google. A confirmation hash is not consent.'}
+
+    def apply_channel_update(self, channel_id, plan_id, confirmation_hash):
+        require(isinstance(channel_id, str) and CHANNEL_ID.fullmatch(channel_id), 'Invalid channel ID.')
+        plan_path, state_path = self.branding_paths(plan_id)
+        lock = hashlib.sha256(('channel-branding-lock\n' + channel_id).encode()).hexdigest()
+        with self.locked(lock):
+            plan, state = self.read(plan_path), self.read(state_path)
+            review = plan['review']
+            digest = hashlib.sha256(json.dumps(review, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+            require(review['channel_id'] == channel_id and digest == plan['confirmation_hash'] == confirmation_hash,
+                    'The channel or exact reviewed branding confirmation does not match.')
+            if state['phase'] == 'complete':
+                return {'plan_id': plan_id, 'phase': 'complete', 'receipt': state['receipt']}
+            require(state['phase'] in ('prepared', 'attempted'), 'Invalid branding state; inspect before continuing.')
+            require(PUBLISH_SCOPE in self.read(self.private / (channel_id + '.json')).get('scopes', []),
+                    'Channel updates require existing Publish & Manage consent.')
+            token = self.youtube.access_token(channel_id)
+            channel = self.branding_channel(channel_id, token)
+            current = branding_snapshot(channel)
+            banner = review['operation'] == 'banner'
+            if state['phase'] == 'prepared' and review['changed_fields']:
+                require(same_branding(current, review['before']) and channel.get('etag') == review['etag'],
+                        'Channel branding changed after preview. Prepare and approve a fresh plan; nothing was overwritten.')
+                if banner:
+                    asset(self.uploads, review['banner']['name'], kind='banner', expected=review['banner'])
+                    arguments = {'channel_id': channel_id, 'file': review['banner']}
+                else:
+                    arguments = {'channel_id': channel_id, 'branding': review['after']['channel'], 'etag': review['etag']}
+                operation = 'channel_banner' if banner else 'channel_description'
+                validate_request(operation, token, arguments)
+                self.write(state_path, {'phase': 'attempted'})
+                state = {'phase': 'attempted'}
+                response = self.youtube.google.publication(operation, token, arguments)
+                if banner:
+                    banner_key(response.get('url'))
+                    state['accepted_banner_url'] = response['url']
+                    self.write(state_path, state)
+                channel = self.branding_channel(channel_id, token)
+                current = branding_snapshot(channel)
+            if banner and not state.get('accepted_banner_url'):
+                return {'plan_id': plan_id, 'phase': 'uncertain',
+                        'next': 'Banner acknowledgment is unavailable. Inspect YouTube Studio; this plan will never resend the upload.'}
+            for unused in range(4):
+                preserved = same_branding(current, review['after'], without_banner=banner)
+                matched_banner = not banner or (current['banner_url'] and banner_key(current['banner_url']) == banner_key(state['accepted_banner_url']))
+                if preserved and matched_banner:
+                    break
+                time.sleep(.5)
+                current = branding_snapshot(self.branding_channel(channel_id, token))
+            else:
+                return {'plan_id': plan_id, 'phase': 'verifying',
+                        'next': 'Branding readback does not yet match. Retry only this same plan for reads; no write is resent. Inspect Studio before creating a replacement plan.'}
+            receipt = {'channel_id': channel_id, 'channel_title': current['title'], 'operation': review['operation'],
+                       'changed_fields': review['changed_fields'], 'verified_branding': current,
+                       'verified_on': datetime.now(timezone.utc).isoformat(), 'verification_limits': review['verification_limits']}
+            if banner:
+                receipt.update(banner_sha256=review['banner']['sha256'], api_accepted=True,
+                               accepted_banner_url=state['accepted_banner_url'], pixels_verified=False)
+            self.write(state_path, {'phase': 'complete', 'receipt': receipt})
+            return {'plan_id': plan_id, 'phase': 'complete', 'receipt': receipt}
+
     def prepare_asset_update(self, channel_id, video_id, thumbnail_file=None, caption_id=None, caption_file=None):
         require((thumbnail_file is not None and caption_id is None and caption_file is None) or
                 (thumbnail_file is None and caption_id is not None and caption_file is not None),
@@ -420,7 +668,7 @@ class Publisher:
         confirmation = hashlib.sha256(json.dumps(review, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
         plan_id = hashlib.sha256(('video-assets\n' + confirmation).encode()).hexdigest()
         plan_path, state_path = self.asset_paths(plan_id)
-        if state_path.exists() and self.read(state_path)['phase'] == 'complete':
+        if state_path.exists() and self.read(state_path)['phase'] in ('complete', 'blocked'):
             plan_id = hashlib.sha256((plan_id + os.urandom(16).hex()).encode()).hexdigest()
             plan_path, state_path = self.asset_paths(plan_id)
         with self.locked(plan_id):
@@ -440,6 +688,8 @@ class Publisher:
                     'The channel or reviewed asset confirmation does not match.')
             if state['phase'] == 'complete':
                 return {'plan_id': plan_id, 'phase': 'complete', 'receipt': state['receipt']}
+            if state['phase'] == 'blocked':
+                return {'plan_id': plan_id, **video_write_block(state['reason_code'], review['video_id'])}
             require(state['phase'] in ('prepared', 'attempted', 'accepted'), 'Invalid asset update state.')
             record = self.read(self.private / (channel_id + '.json'))
             require(PUBLISH_SCOPE in record.get('scopes', []), 'Asset updates require Publish & Manage consent.')
@@ -467,7 +717,11 @@ class Publisher:
                 validate_request(operation, token, arguments)
                 state['phase'] = 'attempted'
                 self.write(state_path, state)
-                result = self.youtube.google.publication(operation, token, arguments)
+                try:
+                    result = self.youtube.google.publication(operation, token, arguments)
+                except VideoWriteBlocked as exc:
+                    self.write(state_path, {'phase': 'blocked', 'reason_code': exc.code})
+                    return {'plan_id': plan_id, **exc.result}
                 if kind == 'thumbnail':
                     require(isinstance(result.get('items'), list) and bool(result['items']), 'YouTube did not acknowledge the thumbnail. Inspect before retrying; it will not be resent.')
                 else:
@@ -554,7 +808,7 @@ class Publisher:
         plan_id = hashlib.sha256(('video-update\n' + confirmation).encode()).hexdigest()
         plan_path, state_path = self.update_paths(plan_id)
         with self.locked(plan_id):
-            if state_path.exists() and self.read(state_path)['phase'] == 'complete':
+            if state_path.exists() and self.read(state_path)['phase'] in ('complete', 'blocked'):
                 plan_id = hashlib.sha256((plan_id + os.urandom(16).hex()).encode()).hexdigest()
                 plan_path, state_path = self.update_paths(plan_id)
             if not state_path.exists():
@@ -573,6 +827,8 @@ class Publisher:
                     'The channel or reviewed update confirmation does not match.')
             if state['phase'] == 'complete':
                 return {'plan_id': plan_id, 'phase': 'complete', 'receipt': state['receipt']}
+            if state['phase'] == 'blocked':
+                return {'plan_id': plan_id, **video_write_block(state['reason_code'], review['video_id'])}
             require(state['phase'] in ('prepared', 'attempted'), 'Invalid update state; inspect before continuing.')
             record = self.read(self.private / (channel_id + '.json'))
             require(PUBLISH_SCOPE in record.get('scopes', []), 'Updating videos requires Publish & Manage consent.')
@@ -598,7 +854,11 @@ class Publisher:
                 validate_request(operation, token, arguments)
                 state['phase'] = 'attempted'
                 self.write(state_path, state)
-                response = self.youtube.google.publication(operation, token, arguments)
+                try:
+                    response = self.youtube.google.publication(operation, token, arguments)
+                except VideoWriteBlocked as exc:
+                    self.write(state_path, {'phase': 'blocked', 'reason_code': exc.code})
+                    return {'plan_id': plan_id, **exc.result}
                 if disclosure and response.get('id') == review['video_id'] and response.get('status', {}).get('containsSyntheticMedia') is review['after']['status']['containsSyntheticMedia']:
                     state['acknowledged_synthetic_media'] = response['status']['containsSyntheticMedia']
                     self.write(state_path, state)
@@ -760,11 +1020,22 @@ def validate_request(operation, token, args):
               'playlist_status': {'playlist_id'}, 'playlist_contains': {'playlist_id', 'video_id'},
               'playlist_add': {'playlist_id', 'video_id'}, 'update_snippet': {'video_id', 'snippet', 'etag'},
               'caption_update': {'caption_id', 'file', 'etag'}, 'caption_download': {'caption_id'},
-              'update_metadata': {'video_id', 'metadata', 'etag'}}
+              'update_metadata': {'video_id', 'metadata', 'etag'},
+              'channel_branding': {'channel_id'}, 'channel_description': {'channel_id', 'branding', 'etag'},
+              'channel_banner': {'channel_id', 'file'}}
     require(isinstance(operation, str) and operation in fields and isinstance(args, dict) and set(args) == fields[operation], 'Unapproved publication operation or fields.')
     require(isinstance(token, str) and 1 <= len(token) <= 8192 and '\r' not in token and '\n' not in token, 'Invalid publication bearer token.')
     if 'video_id' in args:
         require(isinstance(args['video_id'], str) and VIDEO_ID.fullmatch(args['video_id']), 'Invalid publication video ID.')
+    if 'channel_id' in args:
+        require(isinstance(args['channel_id'], str) and CHANNEL_ID.fullmatch(args['channel_id']), 'Invalid branding channel ID.')
+    if operation == 'channel_description':
+        value = args['branding']
+        require(isinstance(value, dict) and 'description' in value and not set(value) - BRANDING_FIELDS,
+                'Only reviewed writable channel branding fields may be preserved with a description update.')
+        require(all(isinstance(item, str) and len(item) <= 4096 and '\x00' not in item for item in value.values()),
+                'Invalid preserved channel branding value.')
+        text(value['description'], 1000, 'channel description')
     if 'playlist_id' in args:
         require(isinstance(args['playlist_id'], str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', args['playlist_id']), 'Invalid publication playlist ID.')
     if 'caption_id' in args:
@@ -779,7 +1050,7 @@ def validate_request(operation, token, args):
     if operation == 'update_metadata':
         validate_edit_parts(args['metadata'])
     if 'etag' in args:
-        require(isinstance(args['etag'], str) and re.fullmatch(r'(?:[A-Za-z0-9_+/=-]{1,250}|"[A-Za-z0-9_+/=-]{1,250}")', args['etag']), 'A valid current video ETag is required.')
+        require(isinstance(args['etag'], str) and re.fullmatch(r'(?:[A-Za-z0-9_+/=-]{1,250}|"[A-Za-z0-9_+/=-]{1,250}")', args['etag']), 'A valid current resource ETag is required.')
     if 'file' in args:
         value = args['file']
         require(isinstance(value, dict) and set(value) == {'name', 'size', 'sha256', 'mtime_ns', 'inode', 'mime'}, 'Invalid staged file descriptor.')
@@ -787,6 +1058,9 @@ def validate_request(operation, token, args):
         require(all(type(value[k]) is int and value[k] >= 0 for k in ('size', 'mtime_ns', 'inode')) and value['size'] > 0, 'Invalid staged asset size or identity.')
         require(isinstance(value['sha256'], str) and re.fullmatch(r'[a-f0-9]{64}', value['sha256']), 'Invalid staged asset hash.')
         require(value['mime'] in ('application/octet-stream', 'image/png', 'image/jpeg'), 'Invalid staged asset content type.')
+        if operation == 'channel_banner':
+            require(value['mime'] in ('image/png', 'image/jpeg') and value['size'] <= 6 * 1024**2,
+                    'Channel banners must be JPEG or PNG and at most 6 MiB.')
     if operation == 'caption':
         require(isinstance(args['language'], str) and LANGUAGE.fullmatch(args['language']) and type(args['is_draft']) is bool, 'Invalid caption language or visibility.')
         text(args['name'], 150, 'caption name')
@@ -846,7 +1120,11 @@ def handle_request(operation, token, args, uploads, connection):
                 received = response.getheader('Range')
                 require(received is None or re.fullmatch(r'bytes=0-\d+', received), 'Invalid Google upload range.')
                 return {'offset': int(received.split('-')[1]) + 1 if received else 0}
-            require(response.status in (200, 201), 'Google publication request returned HTTP ' + str(response.status) + '. No provider payload was logged.')
+            if response.status not in (200, 201):
+                code = video_error_code(operation, args, response.status, body)
+                if code:
+                    raise VideoWriteBlocked(code, args['video_id'])
+                raise PublicationError('Google publication request returned HTTP ' + str(response.status) + '. No provider payload was logged.')
             if operation == 'upload_start':
                 location = response.getheader('Location')
                 session_target(location)
@@ -861,6 +1139,21 @@ def handle_request(operation, token, args, uploads, connection):
         finally:
             conn.close()
 
+    if operation == 'channel_branding':
+        result = request('GET', '/youtube/v3/channels', query={'part': BRANDING_PARTS, 'mine': 'true'})
+        rows = result.get('items', [])
+        require(len(rows) == 1 and rows[0].get('id') == args['channel_id'], 'The access token does not belong to the selected channel.')
+        return result
+    if operation == 'channel_description':
+        etag = args['etag'] if args['etag'].startswith('"') else '"' + args['etag'] + '"'
+        return request('PUT', '/youtube/v3/channels', query={'part': 'brandingSettings'},
+                       data={'id': args['channel_id'], 'brandingSettings': {'channel': args['branding']}},
+                       headers={'If-Match': etag})
+    if operation == 'channel_banner':
+        value = asset(uploads, args['file']['name'], kind='banner', expected=args['file'])
+        return request('POST', '/upload/youtube/v3/channelBanners/insert',
+                       query={'channelId': args['channel_id'], 'uploadType': 'media'},
+                       data=read_asset_bytes(uploads, value), headers={'Content-Type': value['mime']})
     if operation == 'upload_start':
         value = asset(uploads, args['file']['name'], kind='video', expected=args['file'])
         return request('POST', '/upload/youtube/v3/videos', query={'uploadType': 'resumable', 'part': ','.join(args['metadata']), 'notifySubscribers': str(args['notify_subscribers']).lower()},

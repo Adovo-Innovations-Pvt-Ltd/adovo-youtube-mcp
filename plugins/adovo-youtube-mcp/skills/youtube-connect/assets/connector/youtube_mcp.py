@@ -22,7 +22,7 @@ import tempfile
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 ROOT = Path(__file__).resolve().parent
 PRIVATE = ROOT / ".private"
 _publication_spec = importlib.util.spec_from_file_location("youtube_publication", ROOT / "youtube_publication.py")
@@ -186,6 +186,9 @@ class Google:
             raise SafeError("Publication broker disconnected. Inspect the saved job before retrying.")
         result = json.loads(line)
         if "error" in result:
+            code = result.get('video_write_block')
+            if PUB.video_block_applies(code, operation, arguments):
+                raise PUB.VideoWriteBlocked(code, arguments['video_id'])
             raise SafeError(result["error"])
         return result["data"]
 
@@ -350,6 +353,15 @@ for definition in TOOLS:
     definition["annotations"] = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": definition["name"] != "list_connections"}
 
 TOOLS += [
+    {"name": "get_channel_branding", "description": "Read the selected owned channel's current description, banner URL and preserved branding fields. Verifies the token's channel identity; returns no credentials.",
+     "inputSchema": schema({"channel_id": CHANNEL}, ("channel_id",)),
+     "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}},
+    {"name": "prepare_channel_update", "description": "Prepare exactly one owned-channel description or banner replacement. Supply description OR an owner-only staged banner_file. Reads current branding and preserves other supported metadata. Uploads nothing. Review before/after, file hash, channel and verification limits before approval.",
+     "inputSchema": schema({"channel_id": CHANNEL, "description": {"type": "string", "maxLength": 1000}, "banner_file": {"type": "string", "maxLength": 181}}, ("channel_id",)),
+     "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}},
+    {"name": "apply_channel_update", "description": "Apply the exact prepared channel description or banner plan only after explicit approval for the channel, metadata/file and Google destination. The confirmation hash binds content, not consent. Requires saved Publish & Manage access; never reconnects. Attempted plans never resend writes. Banner verification compares API acknowledgment and image-identity URL, not CDN pixels; uncertain uploads require Studio inspection.",
+     "inputSchema": schema({"channel_id": CHANNEL, "plan_id": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "confirmation_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}, ("channel_id", "plan_id", "confirmation_hash")),
+     "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": True}},
     {"name": "get_video_captions", "description": "List exact existing caption track IDs and metadata on an owned video. Does not download caption text or write to YouTube.",
      "inputSchema": schema({"channel_id": CHANNEL, "video_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{11}$"}}, ("channel_id", "video_id")),
      "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}},
@@ -409,6 +421,9 @@ def tool_call(youtube, name, arguments):
                 "publish_publication": youtube.publisher.advance, "get_publication_status": youtube.publisher.status,
                 "prepare_video_update": youtube.publisher.prepare_update, "apply_video_update": youtube.publisher.apply_update,
                 "get_video_captions": youtube.publisher.video_captions,
+                "get_channel_branding": youtube.publisher.channel_branding,
+                "prepare_channel_update": youtube.publisher.prepare_channel_update,
+                "apply_channel_update": youtube.publisher.apply_channel_update,
                 "prepare_video_asset_update": youtube.publisher.prepare_asset_update,
                 "apply_video_asset_update": youtube.publisher.apply_asset_update}
     return handlers[name](**arguments)
@@ -443,6 +458,8 @@ def serve(youtube):
                 try:
                     value = tool_call(youtube, params.get("name"), params.get("arguments", {}))
                     result = {"content": [{"type": "text", "text": json.dumps(value)}]}
+                    if isinstance(value, dict) and value.get('phase') == 'blocked':
+                        result['isError'] = True
                 except (SafeError, PUB.PublicationError) as exc:
                     result = {"content": [{"type": "text", "text": str(exc)}], "isError": True}
                 except Exception:
