@@ -1,4 +1,4 @@
-name: Publish Adovo YouTube MCP v1.8.0
+name: Publish Adovo YouTube MCP v1.10.0
 
 "on":
   push:
@@ -8,7 +8,7 @@ name: Publish Adovo YouTube MCP v1.8.0
 permissions: {}
 
 concurrency:
-  group: release-v1.8.0
+  group: release-v1.10.0
   cancel-in-progress: false
 
 jobs:
@@ -37,11 +37,11 @@ jobs:
           import zipfile
 
           REPO = 'Adovo-Innovations-Pvt-Ltd/adovo-youtube-mcp'
-          COMMIT = '7320a1f522fe80718c98d95f4d1c04a06e38ddf3'
-          MANIFEST = '395a9c1fe5ac5a4f908dbb7370ecd4351237b86e620433c3e485dbfbd1c6b280'
-          TAG = 'v1.8.0'
-          PREFIX = 'adovo-youtube-mcp-1.8.0/'
-          ARCHIVE = 'adovo-youtube-mcp-1.8.0-source.zip'
+          COMMIT = '7c4876ce82de248c35505cdf7c571ad76b0a2fe3'
+          MANIFEST = '268910cf02429df50fea1a0ce9270c5f63d228cc2e7317e9c5c433043a3571fd'
+          TAG = 'v1.10.0'
+          PREFIX = 'adovo-youtube-mcp-1.10.0/'
+          ARCHIVE = 'adovo-youtube-mcp-1.10.0-source.zip'
           sha = lambda data: hashlib.sha256(data).hexdigest()
 
           class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -68,40 +68,39 @@ jobs:
                   assert not any(part in ('.git', '.private', 'uploads', '.env', '__pycache__') for part in Path(name).parts)
                   assert Path(name).name not in ('google-desktop-client.json', 'client_secret.json')
                   expected[name] = digest
-              assert len(expected) == 54
+              assert len(expected) == 56
               files = {'SOURCE_SHA256SUMS': manifest}
               for name, digest in expected.items():
                   files[name] = read(name)
                   assert sha(files[name]) == digest, name
               example = json.loads(files['plugins/adovo-youtube-mcp/skills/youtube-connect/assets/google-desktop-client.example.json'])
               assert example == {'installed': {'client_id': 'YOUR_DESKTOP_CLIENT_ID.apps.googleusercontent.com', 'client_secret': 'REPLACE_LOCALLY_DO_NOT_COMMIT'}}
-              assert json.loads(files['plugins/adovo-youtube-mcp/plugin.json'])['version'] == '1.8.0'
+              assert json.loads(files['plugins/adovo-youtube-mcp/plugin.json'])['version'] == '1.10.0'
               assert files['LICENSE'] == files['plugins/adovo-youtube-mcp/LICENSE']
               assert files['LICENSE'].startswith(b'MIT License\n\nCopyright (c) 2026 Adovo Innovations Pvt Ltd\n')
               assert sha(files['plugins/adovo-youtube-mcp/skills/youtube-connect/assets/connector/upstream/youtube-kit-c9f6673/LICENSE']) == 'eddbae9655bacfc7dbc216f9e67b66e99024b1aa307faf053d392639c8b7ae4a'
               buffer = io.BytesIO()
               with zipfile.ZipFile(buffer, 'w', compression=zipfile.ZIP_STORED) as archive:
                   for name, data in sorted(files.items()):
-                      entry = zipfile.ZipInfo(PREFIX + name, (2026, 12, 7, 0, 0, 0))
+                      entry = zipfile.ZipInfo(PREFIX + name, (2026, 12, 24, 0, 0, 0))
                       entry.create_system = 3
                       entry.external_attr = (0o100755 if name == 'plugins/adovo-youtube-mcp/bin/start' else 0o100644) << 16
                       archive.writestr(entry, data)
               payload = buffer.getvalue()
               with zipfile.ZipFile(io.BytesIO(payload)) as archive:
-                  assert archive.testzip() is None and len(archive.infolist()) == len(files) == 55
+                  assert archive.testzip() is None and len(archive.infolist()) == len(files) == 57
                   assert {item.filename for item in archive.infolist()} == {PREFIX + name for name in files}
                   for name, data in files.items():
                       assert archive.read(PREFIX + name) == data
               digest = sha(payload)
-              notes = files['CHANGELOG.md'].decode().split('## 1.8.0 — 2026-12-07\n', 1)[1].split('\n## 1.7.0', 1)[0].strip()
+              notes = files['CHANGELOG.md'].decode().split('## 1.10.0 — 2026-12-24\n', 1)[1].split('\n## 1.9.5', 1)[0].strip()
               notes = re.sub(r'\]\((docs/[^)]+)\)', lambda match: f'](https://github.com/{REPO}/blob/{COMMIT}/' + match[1] + ')', notes)
               notes += (f'\n\n### Download and install\n\nDownload **{ARCHIVE}** and extract it. The source package includes the README, '
                         'marketplace, plugin, usage guide and offline tests. It requires macOS and an existing Python 3.11+ runtime. '
-                        'It contains only the 55 files from the reviewed public source export; OAuth app credentials, tokens, private media, '
-                        'reports and receipts are excluded. Fresh installations require private local OAuth app provisioning; existing '
-                        'configured installations preserve their saved connections.\n\n'
+                        'The ZIP contains 57 reviewed files. It excludes OAuth credentials, tokens, private media, reports and receipts. '
+                        'New installations require local OAuth configuration. Existing installations retain their saved connections.\n\n'
                         f'[Installation and upgrade guide](https://github.com/{REPO}/blob/{COMMIT}/docs/USAGE.md)\n\n'
-                        f'Source commit: `{COMMIT}`\n\nSHA-256 (`{ARCHIVE}`): `{digest}`\n')
+                        f'Source commit `{COMMIT}`\n\nSHA-256 for `{ARCHIVE}`\n\n`{digest}`\n')
               artifacts = {ARCHIVE: payload, 'SHA256SUMS.txt': f'{digest}  {ARCHIVE}\n'.encode(), 'RELEASE_NOTES.md': notes.encode()}
               output.mkdir(parents=True, exist_ok=True)
               for name, data in artifacts.items():
@@ -122,7 +121,7 @@ jobs:
                   if isinstance(data, dict):
                       data = json.dumps(data).encode()
                   headers = {'Accept': 'application/vnd.github+json', 'Authorization': 'Bearer ' + token,
-                             'User-Agent': 'adovo-release-v1.8.0', 'Content-Type': content_type, 'X-GitHub-Api-Version': '2022-11-28'}
+                             'User-Agent': 'adovo-release-v1.10.0', 'Content-Type': content_type, 'X-GitHub-Api-Version': '2022-11-28'}
                   try:
                       with opener.open(urllib.request.Request(url, data=data, headers=headers, method=method), timeout=60) as response:
                           return json.loads(response.read(2_000_000))
@@ -138,7 +137,7 @@ jobs:
               notes = artifacts['RELEASE_NOTES.md'].decode()
               if release is None:
                   release = request('POST', api + '/releases', {'tag_name': TAG, 'target_commitish': COMMIT,
-                                    'name': 'Adovo YouTube MCP v1.8.0', 'body': notes, 'draft': True, 'prerelease': False})
+                                    'name': 'Adovo YouTube MCP v1.10.0', 'body': notes, 'draft': True, 'prerelease': False})
               assert release['tag_name'] == TAG and release['body'] == notes, 'Existing release notes differ; inspect before editing.'
               release_id = release['id']
               assert isinstance(release_id, int) and release_id > 0
