@@ -4,8 +4,8 @@ Manage connected YouTube channels from a local MCP host: read channel and video
 data, query Analytics, prepare private uploads, and apply reviewed video and channel edits.
 Open source under the [MIT License](LICENSE).
 
-Version **1.8.0** adds video-comment reads and previewed, approved replies,
-with **twenty tools** across channel/video data, Analytics, publication and edits.
+Version **1.10.0** requires the operator to approve each upload, post, reply and other YouTube change through an interactive form. The broker blocks writes without a matching response. It uses a separate form for [permanent playlist deletion](docs/USAGE.md#permanently-delete-one-playlist) after a separate preview and explicit approval. Deletion stays blocked in clients without MCP form support. You can still add [scheduled uploads to private playlists](docs/USAGE.md#scheduled-videos-in-private-playlists) alongside released videos. The connector checks each release time and leaves it unchanged.
+The plugin offers **30 channel tools** and **one offline form test**. For a deletion, the owner must type the one-time phrase displayed in the form, check the box and accept. A checkbox-only reply cannot authorize deletion.
 It retains reviewed channel branding, Studio A/B-test error handling, native
 Settings and the focused Add channel dialog. The runtime uses Python's standard
 library and requires **macOS with Python 3.11 or later**. It fetches no dependencies
@@ -16,6 +16,10 @@ for pagination, access, approval and recovery limits.
 | --- | --- |
 | Connected channels and video data | `list_connections`, `get_channel`, `list_videos`, `get_video_details` |
 | Channel description and banner | `get_channel_branding`, `prepare_channel_update`, `apply_channel_update` |
+| Playlists | `list_playlists`, `list_playlist_items`, `prepare_playlist_update`, `apply_playlist_update` |
+| Local confirmation test | `test_playlist_confirmation` (no arguments or YouTube access) |
+| Permanent playlist deletion | `prepare_playlist_deletion`, `apply_playlist_deletion`, `get_playlist_deletion_status` |
+| Channel Home | `list_home_sections`, `prepare_home_layout`, `apply_home_layout` |
 | Performance reports | `get_analytics` |
 | Video comments and approved replies | `list_comments`, `list_comment_replies`, `prepare_comment_reply`, `publish_comment_reply` |
 | Uploads and publication progress | `prepare_publication`, `publish_publication`, `get_publication_status` |
@@ -24,9 +28,9 @@ for pagination, access, approval and recovery limits.
 
 Publication and edits require an exact prepared plan and explicit approval for
 the selected channel, assets, metadata and Google destination. Connecting a
-channel does not authorize uploads or comment replies. There is no delete tool.
+channel does not authorize uploads or comment replies. Deleting a whole playlist requires its own explicit approval. The connector cannot delete videos.
 
-See the [v1.8.0 release notes](CHANGELOG.md#180--2026-12-07) and the
+See the [v1.10.0 release notes](CHANGELOG.md#1100--2026-12-24) and the
 [upgrade and usage guide](docs/USAGE.md) for installation updates, examples,
 supported fields and verification limits.
 
@@ -113,9 +117,9 @@ Run the fake-only checks with an existing Python 3.11+ runtime:
 python3 -I -B tools/verify.py
 ```
 
-The suite verifies the exported file manifests and runs **210 offline tests**
+The suite verifies the exported file manifests and runs **245 offline tests**
 (117 connector/publication/update/comment, 16 installer, 16 manager, 15 native-settings,
-21 channel-branding, 22 comment-reply and 3 package-builder tests).
+21 channel-branding, 22 comment-reply, 35 collection and 3 package-builder tests).
 Tests use fake files, identities, grants and provider responses; they do not
 exercise Google or start sign-in. Use your required offline execution wrapper
 when your environment has one.

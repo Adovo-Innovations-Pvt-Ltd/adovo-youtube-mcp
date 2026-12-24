@@ -37,7 +37,8 @@ class SetupTests(unittest.TestCase):
                     root = moved
                     config.write_bytes(setup.edited_config(config.read_bytes(), root, Path(sys.executable)))
                 fixture = json.loads((SKILL / 'tests/fixtures/core-v1.6.0.json').read_text())
-                self.assertEqual(set(fixture['files']), setup.CORE)
+                (root / 'youtube_collections.py').unlink()
+                self.assertEqual(set(fixture['files']), setup.LEGACY_CORE)
                 for name, value in fixture['files'].items():
                     self.assertEqual(setup.hashlib.sha256(value.encode()).hexdigest(), setup.PREVIOUS_160[name])
                     (root / name).write_text(value)
@@ -55,7 +56,7 @@ class SetupTests(unittest.TestCase):
                 source.write_bytes(current)
                 (root / 'SHA256SUMS').write_text(''.join(
                     setup.hashlib.sha256((root / name).read_bytes()).hexdigest() + '  ' + name + '\n'
-                    for name in sorted(setup.CORE)))
+                    for name in sorted(setup.LEGACY_CORE)))
                 self.assertEqual(setup.hashes(root), {'1.5.2': setup.PREVIOUS_152, '1.5.3': setup.PREVIOUS_153,
                                                     '1.6.0': setup.PREVIOUS_160}[legacy])
                 fixtures = {
@@ -160,7 +161,7 @@ class SetupTests(unittest.TestCase):
                 self.assertFalse(saved[first]["publishing_authorized"])
                 self.assertTrue(saved[second]["publishing_authorized"])
                 self.assertEqual((root / ".private" / (first + ".json")).read_bytes(), original)
-                self.assertEqual(len(rpc("tools/list", {})["tools"]), 20)
+                self.assertEqual(len(rpc("tools/list", {})["tools"]), 30)
                 self.assertIsNone(process.poll())
             finally:
                 selector.close()

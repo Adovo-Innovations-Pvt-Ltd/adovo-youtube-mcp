@@ -22,7 +22,11 @@ SESSION = 'https://www.googleapis.com/upload/youtube/v3/videos?upload_id=FAKE_SE
 
 
 class FakeGoogle:
+    def confirm_write(self, operation, token, args, channel_id, plan_id, confirmation_hash):
+        self.approvals.append(operation)
+
     def __init__(self):
+        self.approvals = []
         self.operations = []
         self.uploaded = False
         self.final_status = {'privacyStatus': 'private'}
@@ -182,6 +186,14 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(review['metadata']['localizations'], self.manifest['localizations'])
         self.assertNotIn(str(self.root), json.dumps(plan))
 
+    def test_declining_upload_leaves_the_plan_unsent(self):
+        plan = self.prepare()
+        with patch.object(self.google, 'confirm_write', side_effect=yt.SafeError('Declined')):
+            with self.assertRaises(yt.SafeError):
+                self.advance(plan)
+        self.assertEqual(self.google.operations, [])
+        self.assertEqual(self.publisher.status(CHANNEL, plan['plan_id'])['phase'], 'prepared')
+
     def test_complete_workflow_never_reuploads_and_hides_session_and_tokens(self):
         plan = self.prepare()
         for _ in range(20):
@@ -189,6 +201,8 @@ class PublicationTests(unittest.TestCase):
             if result['phase'] == 'complete':
                 break
         self.assertEqual(result['phase'], 'complete')
+        self.assertEqual(self.google.approvals, ['upload_start', 'upload_chunk', 'thumbnail',
+                                                'caption', 'playlist_add', 'finalize'])
         operations = [operation for operation, args in self.google.operations]
         self.assertEqual(operations.count('upload_start'), 1)
         self.assertEqual(operations.count('upload_chunk'), 1)

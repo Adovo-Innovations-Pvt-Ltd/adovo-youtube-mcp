@@ -1,5 +1,7 @@
 # Read comments and publish approved replies
 
+As of 1.10.0 the operator must also accept a fresh in-chat form for each exact reply. It shows the channel, target IDs and full text. A declined, missing or expired confirmation prevents posting. Never answer for the operator.
+
 Version 1.8.0 adds `list_comments`, `list_comment_replies`,
 `prepare_comment_reply` and `publish_comment_reply`. The first two only read
 data. Posting a reply uses the separate preview-and-approval flow below. There are no comment editing,

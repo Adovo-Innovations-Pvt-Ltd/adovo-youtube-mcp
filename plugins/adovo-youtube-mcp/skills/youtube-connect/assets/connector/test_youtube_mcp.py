@@ -139,10 +139,10 @@ class ConnectorTests(unittest.TestCase):
                 self.assertEqual(list(Path(temporary).iterdir()), [])
 
     def test_read_only_catalog_and_validation(self):
-        self.assertEqual(len(yt.TOOLS), 20)
+        self.assertEqual(len(yt.TOOLS), 30)
         for definition in yt.TOOLS:
-            self.assertEqual(definition["annotations"]["readOnlyHint"], definition['name'] not in ('prepare_publication', 'publish_publication', 'prepare_video_update', 'apply_video_update', 'prepare_video_asset_update', 'apply_video_asset_update', 'prepare_channel_update', 'apply_channel_update', 'prepare_comment_reply', 'publish_comment_reply'))
-            self.assertEqual(definition["annotations"]["destructiveHint"], definition['name'] in ('publish_publication', 'apply_video_update', 'apply_video_asset_update', 'apply_channel_update', 'publish_comment_reply'))
+            self.assertEqual(definition["annotations"]["readOnlyHint"], definition['name'] not in ('prepare_publication', 'publish_publication', 'prepare_video_update', 'apply_video_update', 'prepare_video_asset_update', 'apply_video_asset_update', 'prepare_channel_update', 'apply_channel_update', 'prepare_comment_reply', 'publish_comment_reply', 'prepare_playlist_update', 'apply_playlist_update', 'prepare_home_layout', 'apply_home_layout', 'prepare_playlist_deletion', 'apply_playlist_deletion'))
+            self.assertEqual(definition["annotations"]["destructiveHint"], definition['name'] in ('publish_publication', 'apply_video_update', 'apply_video_asset_update', 'apply_channel_update', 'publish_comment_reply', 'apply_playlist_update', 'apply_home_layout', 'apply_playlist_deletion'))
             if definition["name"] != "list_connections":
                 self.assertIn("channel_id", definition["inputSchema"]["required"])
         for arguments in ({}, {"channel_id": "../../token"}, {"channel_id": CHANNEL_A, "max_results": True},
@@ -279,13 +279,16 @@ class ConnectorTests(unittest.TestCase):
         connection = Mock()
         connection.getresponse.return_value = response
         with tempfile.TemporaryFile(mode='w+') as incoming, tempfile.TemporaryFile(mode='w+') as outgoing:
+            incoming.write(json.dumps(dict(confirm_write='update_snippet', token='FAKE_TOKEN', arguments=arguments,
+                                context=dict(channel_id=CHANNEL_A, plan_id='a'*64, confirmation_hash='b'*64))) + '\n')
             incoming.write(json.dumps(message) + '\n')
             incoming.flush()
             incoming.seek(0)
             with patch.object(broker.socket, 'getaddrinfo', return_value=[(None, None, None, None, ('192.0.2.1', 443))]), \
-                 patch.object(broker._server, 'PinnedHTTPS', return_value=connection):
+                 patch.object(broker.WriteGate, 'ask'), patch.object(broker._server, 'PinnedHTTPS', return_value=connection):
                 broker.serve(os.dup(incoming.fileno()), os.dup(outgoing.fileno()))
             outgoing.seek(0)
+            self.assertTrue(json.loads(outgoing.readline())['confirmed'])
             wire = outgoing.read()
         value = json.loads(wire)
         self.assertEqual(value['video_write_block'], 'title_test_active')
@@ -310,6 +313,39 @@ class ConnectorTests(unittest.TestCase):
             google.reader = io.StringIO(json.dumps({'error': 'Safe fallback', 'video_write_block': code}) + '\n')
             with self.assertRaises(yt.SafeError):
                 google.publication(operation, 'FAKE_TOKEN', arguments)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS launcher')
+    def test_chat_pipes_pass_only_to_the_broker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            private = root / '.private'
+            private.mkdir(mode=0o700)
+            (private/'client_secret.json').write_text('{}')
+            for name in (*launcher.REVIEWED, 'SHA256SUMS'):
+                shutil.copyfile(ROOT/name, root/name)
+            rd, question = os.pipe()
+            answer, wr = os.pipe()
+            fake = Mock()
+            fake.wait.return_value = 0
+            fake.poll.return_value = 0
+            argv = ['launch.py', 'serve', '--chat-fds', str(question), str(answer)]
+            try:
+                with patch.object(launcher, 'ROOT', root), patch.object(sys, 'argv', argv), \
+                     patch.object(launcher.signal, 'signal'), \
+                     patch.object(launcher.subprocess, 'Popen', return_value=fake) as spawn:
+                    self.assertEqual(launcher.main(), 0)
+                broker_call, worker_call = spawn.call_args_list
+                self.assertIn(str(root / 'google_broker.py'), broker_call.args[0])
+                self.assertEqual(broker_call.kwargs['pass_fds'][2:], (question, answer))
+                self.assertEqual(broker_call.args[0][-2:], [str(question), str(answer)])
+                self.assertIn(str(root / 'youtube_mcp.py'), worker_call.args[0])
+                self.assertTrue(set(worker_call.kwargs['pass_fds']).isdisjoint({question, answer}))
+                self.assertNotIn('--chat-fds', worker_call.args[0])
+                os.set_blocking(rd, False)
+                self.assertEqual(os.read(rd, 1), b'')
+            finally:
+                os.close(rd)
+                os.close(wr)
 
     def test_fail_closed_profiles(self):
         offline = launcher.profile(Path("/private/tmp/test"))
@@ -355,6 +391,7 @@ class ConnectorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             shutil.copyfile(ROOT / "youtube_mcp.py", root / "youtube_mcp.py")
+            shutil.copyfile(ROOT / "youtube_collections.py", root / "youtube_collections.py")
             shutil.copyfile(ROOT / "youtube_publication.py", root / "youtube_publication.py")
             (root / ".private").mkdir(mode=0o700)
             requests = [
@@ -372,7 +409,7 @@ class ConnectorTests(unittest.TestCase):
         results = [json.loads(line) for line in process.stdout.splitlines()]
         self.assertEqual(len(results), 5)
         self.assertEqual(results[0]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual(len(results[1]["result"]["tools"]), 20)
+        self.assertEqual(len(results[1]["result"]["tools"]), 30)
         self.assertEqual(json.loads(results[2]["result"]["content"][0]["text"])["channels"], [])
         self.assertTrue(results[3]["result"]["isError"])
         self.assertTrue(results[4]["result"]["isError"])

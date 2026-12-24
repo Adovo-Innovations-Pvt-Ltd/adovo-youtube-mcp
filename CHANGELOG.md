@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.10.0 — 2026-12-24
+
+The network broker now requires a user confirmation for each upload, post, reply, edit and playlist or Home change. A fresh form shows the channel and the action. The operator types the one-time phrase, checks the action and accepts. Missing forms, cancellation, mismatches and timeouts stop the write. A declined reply stays a draft. The separate permanent deletion workflow remains in place.
+
+Approval covers the chunks of one private upload. Switching the file, channel, grant, plan or upload session requires another confirmation. Thumbnails, captions, playlist additions and publication or scheduling are separate steps. Existing grants, staged files and receipts stay in place. There are no new scopes or destinations.
+
+Since v1.8.0, you can also manage [playlists and Home sections](docs/USAGE.md#playlists-and-home-sections-in-v1100) and add scheduled videos to private playlists without changing their release times. Set up the [two local rights records](docs/USAGE.md#local-rights-records) before reviewing videos. Clients without interactive form support can read and preview changes, but cannot apply them.
+
+## 1.9.5 — 2026-12-19
+
+The final in-chat form requires an empty text field for a one-time phrase, an unchecked box and explicit acceptance. A checkbox-only reply is rejected. The form allows up to 90 seconds within the existing 15-minute preview. The local `test_playlist_confirmation` tool exercises the same fields without a channel, broker request or approval. Older pending previews require a fresh review. Existing receipts remain readable. Copyright checks, schedules and publication rules are unchanged.
+
+## 1.9.4 — 2026-12-17
+
+The final playlist deletion confirmation appears in chat. The plugin requires a fresh preview, exact approval and a checked confirmation form from a supported MCP client. No macOS popup is used. Clients without form support cannot delete playlists. Existing copyright checks, schedules, scopes and read-only recovery stay in place.
+
+## 1.9.3 — 2026-12-17
+
+Playlist deletion now opens a foreground macOS dialog across Spaces. Cancel stays the default. A missing window, an unexpected response or the 45-second timeout blocks deletion. The exact preview, separate owner approval and final checks remain required.
+
+## 1.9.2 — 2026-12-17
+
+Added a [separate playlist deletion workflow](docs/USAGE.md#permanently-delete-one-playlist) for standard owned playlists. Preview the exact selection, approve it and confirm locally on macOS. The broker rechecks the playlist and schedules, then sends a single conditional request. Read-only recovery checks for the playlist and compares video statuses. Existing approvals, copyright checks, OAuth scopes and the video publication flow stay in place.
+
+## 1.9.1 — 2026-12-16
+
+The existing playlist tools can now create or populate an owned private playlist with a mixture of public videos and scheduled private uploads. They display and verify upcoming release times, preserve video visibility, and require the same explicit approval and copyright checks. The worker checks both private registers. Slow playlist updates trigger bounded read retries. Home and changes to public or unlisted playlists retain public-only eligibility.
+
+Compatible installations retain existing grants, plans, receipts and uploads. No new tools or OAuth scopes are required. See [scheduled videos in private playlists](docs/USAGE.md#scheduled-videos-in-private-playlists).
+
+## 1.9.0 — 2026-12-16
+
+Added seven tools for playlist discovery, creation, editing, ordered membership and public Home playlist sections. New populated playlists use private staging. The worker verifies channel identity, contents, prior approval, local claims and recent rights review evidence. Existing connections, permissions, publication plans, comment approvals and upload handling remain in place. Home enablement and Studio-only sections still require YouTube Studio. See the [usage guide](docs/USAGE.md).
+
 ## 1.8.0 — 2026-12-07
 
 Read video comments and prepare exact, approved replies from the same connected

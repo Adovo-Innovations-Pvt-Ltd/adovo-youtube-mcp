@@ -23,7 +23,11 @@ DRAFT = 'Thanks for watching! <exact text> ✓\nSecond line.'
 
 
 class FakeGoogle:
+    def confirm_write(self, operation, token, args, channel_id, plan_id, confirmation_hash):
+        self.approvals.append((operation, args['reply_text']))
+
     def __init__(self):
+        self.approvals = []
         self.reads = []
         self.operations = []
         self.identity = {'id': CHANNEL, 'snippet': {'title': 'Fake channel'}}
@@ -107,6 +111,17 @@ class CommentReplyTests(unittest.TestCase):
         for path in self.private.glob('reply*.json'):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertNotIn('FAKE_ACCESS', json.dumps(plan))
+
+    def test_decline_precedes_the_guard_and_attempt_journal(self):
+        plan = self.prepare()
+        with patch.object(self.google, 'confirm_write', side_effect=yt.SafeError('Declined')):
+            with self.assertRaises(yt.SafeError):
+                self.publish(plan)
+        self.assertFalse(list(self.private.glob('replyguard-*')))
+        self.assertFalse(self.google.operations)
+        self.publish(plan)
+        self.publish(plan)
+        self.assertEqual(self.google.approvals, [('comment_reply', DRAFT)])
 
     def test_post_is_journaled_first_and_complete_plan_never_posts_twice(self):
         plan = self.prepare()

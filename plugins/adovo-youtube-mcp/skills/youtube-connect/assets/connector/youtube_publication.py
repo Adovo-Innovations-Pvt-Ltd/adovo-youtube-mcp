@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 import fcntl
+import importlib.util
 import hashlib
 import json
 import os
@@ -17,6 +18,10 @@ import struct
 import time
 import zlib
 from urllib.parse import parse_qs, urlencode, urlsplit
+
+_collection_spec = importlib.util.spec_from_file_location('youtube_collections', Path(__file__).with_name('youtube_collections.py'))
+COL = importlib.util.module_from_spec(_collection_spec)
+_collection_spec.loader.exec_module(COL)
 
 PUBLISH_SCOPE = 'https://www.googleapis.com/auth/youtube.force-ssl'
 CHUNK_BYTES = 8 * 1024 * 1024
@@ -613,6 +618,7 @@ class Publisher:
                         'parent_comment_id': target['parent_comment']['comment_id'], 'reply_text': review['reply_text'],
                         'context_hash': content_hash(target)}
                 validate_request('comment_reply', token, args)
+                self.youtube.google.confirm_write('comment_reply', token, args, channel_id, plan_id, confirmation_hash)
                 self.write(guard_path, {'plan_id': plan_id})
                 state = {'phase': 'attempted'}
                 self.write(state_path, state)
@@ -761,6 +767,7 @@ class Publisher:
                     arguments = {'channel_id': channel_id, 'branding': review['after']['channel'], 'etag': review['etag']}
                 operation = 'channel_banner' if banner else 'channel_description'
                 validate_request(operation, token, arguments)
+                self.youtube.google.confirm_write(operation, token, arguments, channel_id, plan_id, confirmation_hash)
                 self.write(state_path, {'phase': 'attempted'})
                 state = {'phase': 'attempted'}
                 response = self.youtube.google.publication(operation, token, arguments)
@@ -837,7 +844,7 @@ class Publisher:
         with self.locked(plan_id):
             plan, state = self.read(plan_path), self.read(state_path)
             review = plan['review']
-            require(review['channel_id'] == channel_id and plan['confirmation_hash'] == confirmation_hash,
+            require(review['channel_id'] == channel_id and content_hash(review) == plan['confirmation_hash'] == confirmation_hash,
                     'The channel or reviewed asset confirmation does not match.')
             if state['phase'] == 'complete':
                 return {'plan_id': plan_id, 'phase': 'complete', 'receipt': state['receipt']}
@@ -868,6 +875,7 @@ class Publisher:
                     require(caption_digest(actual) == review['before_cues_sha256'], 'Caption contents changed after preview.')
                     operation, arguments = 'caption_update', {'caption_id': review['caption_id'], 'file': plan['file'], 'etag': track.get('etag')}
                 validate_request(operation, token, arguments)
+                self.youtube.google.confirm_write(operation, token, arguments, channel_id, plan_id, confirmation_hash)
                 state['phase'] = 'attempted'
                 self.write(state_path, state)
                 try:
@@ -976,7 +984,7 @@ class Publisher:
         with self.locked(plan_id):
             plan, state = self.read(plan_path), self.read(state_path)
             review = plan['review']
-            require(review['channel_id'] == channel_id and plan['confirmation_hash'] == confirmation_hash,
+            require(review['channel_id'] == channel_id and content_hash(review) == plan['confirmation_hash'] == confirmation_hash,
                     'The channel or reviewed update confirmation does not match.')
             if state['phase'] == 'complete':
                 return {'plan_id': plan_id, 'phase': 'complete', 'receipt': state['receipt']}
@@ -1005,6 +1013,7 @@ class Publisher:
                 arguments.update({'snippet': review['after']['snippet']} if operation == 'update_snippet' else
                                  {'metadata': {part: review['after'][part] for part in parts}})
                 validate_request(operation, token, arguments)
+                self.youtube.google.confirm_write(operation, token, arguments, channel_id, plan_id, confirmation_hash)
                 state['phase'] = 'attempted'
                 self.write(state_path, state)
                 try:
@@ -1047,7 +1056,7 @@ class Publisher:
         plan_path, state_path = self.paths(plan_id)
         with self.locked(plan_id):
             plan, state = self.read(plan_path), self.read(state_path)
-            require(plan['channel_id'] == channel_id and confirmation_hash == plan['confirmation_hash'], 'The channel or reviewed publication confirmation does not match.')
+            require(plan['channel_id'] == channel_id and confirmation_hash == plan['confirmation_hash'] == content_hash(self.review(plan)), 'The channel or reviewed publication confirmation does not match.')
             if state['phase'] == 'complete':
                 return self.status(channel_id, plan_id)
             for value, kind in [(plan['video'], 'video'), (plan['thumbnail'], 'thumbnail'), *[(t['file'], 'caption') for t in plan['captions']]]:
@@ -1062,6 +1071,13 @@ class Publisher:
             def remote(operation, **arguments):
                 return self.youtube.google.publication(operation, token, arguments)
 
+            def write_step(operation, journal=None, **arguments):
+                self.youtube.google.confirm_write(operation, token, arguments, channel_id, plan_id, confirmation_hash)
+                if journal:
+                    state.update(journal)
+                    save()
+                return remote(operation, **arguments)
+
             def save():
                 self.write(state_path, state)
 
@@ -1075,7 +1091,7 @@ class Publisher:
             phase = state['phase']
             if phase == 'prepared':
                 asset(self.uploads, plan['video']['name'], kind='video', expected=plan['video'])
-                result = remote('upload_start', metadata=plan['metadata'], file=plan['video'], notify_subscribers=plan['notify_subscribers'])
+                result = write_step('upload_start', metadata=plan['metadata'], file=plan['video'], notify_subscribers=plan['notify_subscribers'])
                 state.update(phase='uploading', session=result['session'], offset=0)
             elif phase == 'uploading':
                 result = remote('upload_status', session=state['session'], total=plan['video']['size'])
@@ -1084,7 +1100,7 @@ class Publisher:
                 else:
                     offset = result['offset']
                     require(0 <= offset < plan['video']['size'], 'Google returned an invalid resumable upload offset.')
-                    result = remote('upload_chunk', session=state['session'], file=plan['video'], offset=offset)
+                    result = write_step('upload_chunk', session=state['session'], file=plan['video'], offset=offset)
                     state['offset'] = result.get('offset', plan['video']['size'])
                     if result.get('video_id'):
                         state.update(phase='processing', video_id=result['video_id'])
@@ -1095,7 +1111,7 @@ class Publisher:
                     state['phase'] = 'thumbnail'
             elif phase == 'thumbnail':
                 if plan['thumbnail']:
-                    remote('thumbnail', video_id=state['video_id'], file=plan['thumbnail'])
+                    write_step('thumbnail', video_id=state['video_id'], file=plan['thumbnail'])
                 state.update(phase='captions', caption_index=0, caption_ids=[])
             elif phase == 'captions':
                 index = state['caption_index']
@@ -1115,9 +1131,7 @@ class Publisher:
                                 state['caption_index'] += 1
                                 state.pop('caption_attempted', None)
                     else:
-                        state['caption_attempted'] = index
-                        save()
-                        remote('caption', video_id=state['video_id'], **track)
+                        write_step('caption', {'caption_attempted': index}, video_id=state['video_id'], **track)
             elif phase == 'playlists':
                 index = state['playlist_index']
                 if index >= len(plan['playlists']):
@@ -1132,9 +1146,7 @@ class Publisher:
                         state['playlist_index'] += 1
                         state.pop('playlist_attempted', None)
                     elif state.get('playlist_attempted') != index:
-                        state['playlist_attempted'] = index
-                        save()
-                        remote('playlist_add', playlist_id=playlist_id, video_id=state['video_id'])
+                        write_step('playlist_add', {'playlist_attempted': index}, playlist_id=playlist_id, video_id=state['video_id'])
             elif phase == 'finalize':
                 if plan['thumbnail']:
                     require(video.get('contentDetails', {}).get('hasCustomThumbnail') is True, 'The custom cover is not confirmed by YouTube yet. The video remains private; check eligibility or retry its status later.')
@@ -1156,9 +1168,7 @@ class Publisher:
                     state.update(phase='complete', receipt={'verified_status': actual.get('privacyStatus'), 'publish_at': actual.get('publishAt')})
                 else:
                     validate_status(intended)
-                    state['finalize_attempted'] = True
-                    save()
-                    remote('finalize', video_id=state['video_id'], status=intended)
+                    write_step('finalize', {'finalize_attempted': True}, video_id=state['video_id'], status=intended)
             else:
                 raise PublicationError('Unknown publication phase; no write was attempted.')
             save()
@@ -1166,6 +1176,8 @@ class Publisher:
 
 
 def validate_request(operation, token, args):
+    if isinstance(operation, str) and operation in COL.FIELDS:
+        return COL.validate(operation, token, args)
     fields = {'upload_start': {'metadata', 'file', 'notify_subscribers'}, 'upload_status': {'session', 'total'},
               'upload_chunk': {'session', 'file', 'offset'}, 'video_status': {'video_id'},
               'thumbnail': {'video_id', 'file'}, 'caption': {'video_id', 'file', 'language', 'name', 'is_draft'},
@@ -1281,7 +1293,17 @@ def handle_request(operation, token, args, uploads, connection):
                 received = response.getheader('Range')
                 require(received is None or re.fullmatch(r'bytes=0-\d+', received), 'Invalid Google upload range.')
                 return {'offset': int(received.split('-')[1]) + 1 if received else 0}
+            if method == 'DELETE' and operation == COL.DELETE_OP:
+                if response.status == 204 and not body:
+                    return {'acknowledged': True}
+                if response.status in (400, 401, 403, 404, 409, 412, 422):
+                    raise COL.Rejected('Playlist deletion rejected (HTTP ' + str(response.status) + '). Review again.')
+                raise PublicationError('Deletion response unconfirmed. Read the original deletion status only.')
+            if response.status == 204 and method == 'DELETE' and operation in ('collection_remove', 'collection_remove_section'):
+                return {}
             if response.status not in (200, 201):
+                if operation in COL.WRITE_OPS and response.status in (400, 401, 403, 404, 409, 412, 422):
+                    raise COL.Rejected('Google declined this collection step (HTTP ' + str(response.status) + '). Check Studio and review the requested change.')
                 code = video_error_code(operation, args, response.status, body)
                 if code:
                     raise VideoWriteBlocked(code, args['video_id'])
@@ -1300,6 +1322,8 @@ def handle_request(operation, token, args, uploads, connection):
         finally:
             conn.close()
 
+    if operation in COL.FIELDS:
+        return COL.transfer(request, operation, token, args)
     if operation == 'comment_reply':
         identities = request('GET', '/youtube/v3/channels', query={'part': 'id,snippet', 'mine': 'true'}).get('items', [])
         videos = request('GET', '/youtube/v3/videos', query={'part': 'id,snippet', 'id': args['video_id']}).get('items', [])

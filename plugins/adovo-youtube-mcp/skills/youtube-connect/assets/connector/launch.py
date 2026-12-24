@@ -5,20 +5,21 @@ import hashlib
 import json
 import os
 import signal
+import stat
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
-REVIEWED = {"launch.py", "youtube_mcp.py", "google_broker.py", "youtube_publication.py", "test_youtube_mcp.py", "test_publication.py"}
+REVIEWED = {"launch.py", "youtube_mcp.py", "google_broker.py", "youtube_publication.py", "youtube_collections.py", "test_youtube_mcp.py", "test_publication.py"}
 
 
 def verify():
     expected = {}
     for line in (ROOT / "SHA256SUMS").read_text().splitlines():
         digest, name = line.split("  ", 1)
-        if name not in REVIEWED or len(digest) != 64:
+        if name in expected or name not in REVIEWED or len(digest) != 64:
             raise RuntimeError("Invalid review manifest.")
         expected[name] = digest
     if set(expected) != REVIEWED:
@@ -48,6 +49,10 @@ def profile(scratch, authorize=False, broker=False):
                   '(allow network-outbound (remote tcp "*:443"))']
     else:
         lines.append("(allow file-write* " + subpath(ROOT / ".private") + ")")
+    if not authorize and not broker:
+        rights = Path.home() / 'Library/Application Support/Adovo YouTube MCP Rights'
+        for register in (rights / 'exclusions.md', rights / 'claims.jsonl'):
+            lines.append('(allow file-read* (literal ' + json.dumps(str(register)) + '))')
     if authorize and not broker:
         lines += ['(allow network-bind (local tcp "localhost:*"))',
                   '(allow network-inbound (local tcp "localhost:*"))']
@@ -58,10 +63,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["serve", "authorize"])
     parser.add_argument("--offline", action="store_true", help="Disable the Google broker and all outbound networking.")
+    parser.add_argument("--chat-fds", nargs=2, type=int, help=argparse.SUPPRESS)
     parser.add_argument("--allow-google", action="store_true", help="Authorize OAuth credentials/code/token exchange and channel identity lookup directly with Google.")
     parser.add_argument("--publishing", action="store_true", help="Request YouTube management consent for publication; does not upload any content.")
     parser.add_argument("--json-events", action="store_true", help="Emit authorization events for an interactive setup client.")
     args = parser.parse_args()
+    chat = tuple(args.chat_fds or ())
+    if chat and (args.mode != 'serve' or len(set(chat)) != 2 or
+                 any(fd < 3 or not stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in chat)):
+        raise RuntimeError("Invalid chat confirmation pipes.")
     if args.publishing and args.mode != "authorize":
         raise RuntimeError("Publishing consent is an explicit authorization mode only.")
     if args.json_events and args.mode != "authorize":
@@ -90,7 +100,7 @@ def main():
             return ["/usr/bin/sandbox-exec", "-p", profile(scratch, authorize, broker),
                     sys.executable, "-I", "-B", str(ROOT / script)]
         broker_process = server = None
-        descriptors = []
+        descriptors = list(chat)
         try:
             server_args = command("youtube_mcp.py", args.mode == "authorize") + [args.mode]
             if args.publishing:
@@ -101,17 +111,18 @@ def main():
             if online:
                 request_read, request_write = os.pipe()
                 response_read, response_write = os.pipe()
-                descriptors = [request_read, request_write, response_read, response_write]
+                descriptors.extend([request_read, request_write, response_read, response_write])
+                broker_fds = (request_read, response_write, *chat)
                 broker_process = subprocess.Popen(command("google_broker.py", broker=True) +
-                    [str(request_read), str(response_write)], cwd=ROOT, env=env,
-                    pass_fds=(request_read, response_write), stdin=subprocess.DEVNULL,
+                    [str(fd) for fd in broker_fds], cwd=ROOT, env=env,
+                    pass_fds=broker_fds, stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                os.close(request_read)
-                os.close(response_write)
+                for fd in broker_fds:
+                    os.close(fd)
                 descriptors = [request_write, response_read]
                 inherited = (request_write, response_read)
                 server_args += ["--broker-fds", "%s,%s" % inherited]
-            server = subprocess.Popen(server_args, cwd=ROOT, env=env, pass_fds=inherited)
+            server = subprocess.Popen(server_args, cwd=ROOT, env=env if args.mode == 'authorize' else dict(env, HOME=str(Path.home())), pass_fds=inherited)
             for fd in descriptors:
                 os.close(fd)
             descriptors = []

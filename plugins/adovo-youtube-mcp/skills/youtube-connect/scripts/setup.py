@@ -17,8 +17,12 @@ import tomllib
 
 SKILL = Path(__file__).resolve().parent.parent
 PAYLOAD = SKILL / "assets" / "connector"
-CORE = {"launch.py", "youtube_mcp.py", "google_broker.py", "youtube_publication.py", "test_youtube_mcp.py", "test_publication.py"}
+LEGACY_CORE = {"launch.py", "youtube_mcp.py", "google_broker.py", "youtube_publication.py", "test_youtube_mcp.py", "test_publication.py"}
+CORE = LEGACY_CORE | {"youtube_collections.py"}
 TOOLS = ["list_connections", "get_channel", "list_videos", "get_video_details", "get_analytics", "list_comments", "list_comment_replies", "prepare_comment_reply", "publish_comment_reply", "prepare_publication", "publish_publication", "get_publication_status", "prepare_video_update", "apply_video_update", "get_video_captions", "prepare_video_asset_update", "apply_video_asset_update", "get_channel_branding", "prepare_channel_update", "apply_channel_update"]
+TOOLS += ['list_playlists', 'list_playlist_items', 'list_home_sections', 'prepare_playlist_update',
+          'apply_playlist_update', 'prepare_home_layout', 'apply_home_layout',
+          'prepare_playlist_deletion', 'apply_playlist_deletion', 'get_playlist_deletion_status']
 PREVIOUS_APPROVED_REPLIES = {
     'google_broker.py': '32370429965bbdc24a03199a74c67dfc2db4251678db7019cb461a81fbb02f58',
     'launch.py': 'e3a9a66a55c43219ec302bea2b12d45ec3b3fa6fba6b546783b6c42509537500',
@@ -27,6 +31,70 @@ PREVIOUS_APPROVED_REPLIES = {
     'youtube_mcp.py': 'a7942b267ae3209ceb2a737d1b1c16403df9f7fc795d39888f9922ae3867bddd',
     'youtube_publication.py': '2df9fe4a4efb356a68f5af6d61a2d233daf07bf4e5d46ff4ae08a07694fd52e1',
 }
+PREVIOUS_110_PREVIEW = {
+    'google_broker.py': 'c1ca9978800103158c5d2a6f749c71f674c914c04d2314c073db6af40ee4d96b',
+    'launch.py': 'a0b0b8dfd95f1ee4c65100f5fe4f5807000e7380feaf584302906e8bb7d32ff3',
+    'test_publication.py': '65fb75d138f4131f63989d447f5efcdec3d09a4b02b5af187ae0ca8abab2b8f1',
+    'test_youtube_mcp.py': '7fc25b6b4aa8a0c316ca6c99de0a7a8914fcee2b5dfa36ac8bf8dca8b51a22a1',
+    'youtube_collections.py': '622add816cfd0e8adae3d3ca8d874e1813413abd9327f3cc4a3e6224b445ac3f',
+    'youtube_mcp.py': '5527581377429610f07aa23555889e763d7075d3f9b6858c892f287fdc6f651a',
+    'youtube_publication.py': '9669567d825c7151bc6edc87d752c1b85901b016b3ea0e86f789d647926dc55c',
+}
+PREVIOUS_195 = {
+    'google_broker.py': '0cf6bf0281b3f110b670addd94e0615b8cef791880a8e280357d1b63e4b77d06',
+    'launch.py': 'a0b0b8dfd95f1ee4c65100f5fe4f5807000e7380feaf584302906e8bb7d32ff3',
+    'test_publication.py': 'ace00d2e55156e95f54f75a071eff17eb2911f180418bff02f11d89e2ab76256',
+    'test_youtube_mcp.py': '67b93b0a9ccbd3e8927449c3abb351bbd36f81e1eaf17cc399a1efa73b29dbd5',
+    'youtube_collections.py': '516236ab4a310e535c8fe2a6ebf258018d32f7896e1dd1fc4652e198085858d0',
+    'youtube_mcp.py': 'f9cb0c13bf80a5c02052d02f257d7ef7ed9295097a5e5120baf1fc632369b3e9',
+    'youtube_publication.py': 'aa129d393510e1681d18a9a67660ade3d47a63f8bb6cac208b61149d70095019',
+}
+PREVIOUS_194 = {
+    'google_broker.py': '0cf6bf0281b3f110b670addd94e0615b8cef791880a8e280357d1b63e4b77d06',
+    'launch.py': 'a0b0b8dfd95f1ee4c65100f5fe4f5807000e7380feaf584302906e8bb7d32ff3',
+    'test_publication.py': 'ace00d2e55156e95f54f75a071eff17eb2911f180418bff02f11d89e2ab76256',
+    'test_youtube_mcp.py': '67b93b0a9ccbd3e8927449c3abb351bbd36f81e1eaf17cc399a1efa73b29dbd5',
+    'youtube_collections.py': '06ea1fcddc930fc472dd2c953d02d0ef05c3a6ae4330dfc865d90c581f1f98da',
+    'youtube_mcp.py': '0dbfa6203c8747f27c125ac2a1b3344d72d383b303994e520f6c1e1484fe00d7',
+    'youtube_publication.py': 'aa129d393510e1681d18a9a67660ade3d47a63f8bb6cac208b61149d70095019',
+}
+PREVIOUS_193 = {
+    'google_broker.py': '03660539ab14c2cc777952a622891ba2dbcbb4f3016a758ec64a6551211ecbeb',
+    'launch.py': '6f1eb668dba469e10346d3a09365f6f318d6372a626023e235623d5879b70017',
+    'test_publication.py': 'ace00d2e55156e95f54f75a071eff17eb2911f180418bff02f11d89e2ab76256',
+    'test_youtube_mcp.py': 'eabad4dc9e2b553d43e8a311e2bd6141eedd13a9c0764f7b13b789efdd1c4b71',
+    'youtube_collections.py': 'b12ecc1711115c6d9f1f80bbf96c130441fc87a2468901dff3b330e806ddf2c7',
+    'youtube_mcp.py': 'dc83199bc170ac4259c43030fe8f08c96691ffeb5d0ed54ce1aeb2786b15ded3',
+    'youtube_publication.py': 'aa129d393510e1681d18a9a67660ade3d47a63f8bb6cac208b61149d70095019',
+}
+PREVIOUS_192 = {
+    'google_broker.py': '03660539ab14c2cc777952a622891ba2dbcbb4f3016a758ec64a6551211ecbeb',
+    'launch.py': '6f1eb668dba469e10346d3a09365f6f318d6372a626023e235623d5879b70017',
+    'test_publication.py': 'ace00d2e55156e95f54f75a071eff17eb2911f180418bff02f11d89e2ab76256',
+    'test_youtube_mcp.py': 'eabad4dc9e2b553d43e8a311e2bd6141eedd13a9c0764f7b13b789efdd1c4b71',
+    'youtube_collections.py': '75da30bcf3182d0796420665635891cd6382e2a70c4bc2f257ca0574cd17b360',
+    'youtube_mcp.py': '2fa92a4f4a639f672a08d3c089793b35d8fe7eab7821958b9629c100402efcd1',
+    'youtube_publication.py': 'aa129d393510e1681d18a9a67660ade3d47a63f8bb6cac208b61149d70095019',
+}
+PREVIOUS_191 = {
+    'google_broker.py': '03660539ab14c2cc777952a622891ba2dbcbb4f3016a758ec64a6551211ecbeb',
+    'launch.py': '6f1eb668dba469e10346d3a09365f6f318d6372a626023e235623d5879b70017',
+    'test_publication.py': 'ace00d2e55156e95f54f75a071eff17eb2911f180418bff02f11d89e2ab76256',
+    'test_youtube_mcp.py': '5671b798f5e9562cf320e5ba1e07f7f768611ef92f6d2dc6a566c09a66815046',
+    'youtube_collections.py': '12d730de20f66a5c75a6d3ed0096c0e7eb3ff59f04ee1b1546d9a2628dc5bdb0',
+    'youtube_mcp.py': '628fae97b9ffc253ab63c6733b2f80f0d06b274c488005f10598bd0657e04150',
+    'youtube_publication.py': 'b517a5801e399a4d42057d3d63db09a046abe85e840878dc6ff41bced94cad00',
+}
+PREVIOUS_190 = {
+    'google_broker.py': '03660539ab14c2cc777952a622891ba2dbcbb4f3016a758ec64a6551211ecbeb',
+    'launch.py': 'af9647a766593db01d06d1f9cbe1841a89c32bdca877b1339382d623ce602e9f',
+    'test_publication.py': 'ace00d2e55156e95f54f75a071eff17eb2911f180418bff02f11d89e2ab76256',
+    'test_youtube_mcp.py': '5671b798f5e9562cf320e5ba1e07f7f768611ef92f6d2dc6a566c09a66815046',
+    'youtube_collections.py': '3a5a7fe8b636a72f7aca9f5eb9647b2c7eacec36c465ec83a20aad459b53940f',
+    'youtube_mcp.py': 'f55342837684eb9114dfa8bb2b2badaa70dd98bcdd30136aadfc6a6b039c1656',
+    'youtube_publication.py': 'b517a5801e399a4d42057d3d63db09a046abe85e840878dc6ff41bced94cad00',
+}
+PREVIOUS_180 = {**PREVIOUS_APPROVED_REPLIES, 'youtube_mcp.py': 'e9e394323e9c9e465e8ecae3ea86899688f95cb501041ba6ba8809bf50ccce09'}
 PREVIOUS_COMMENT_READ = {'google_broker.py': '32370429965bbdc24a03199a74c67dfc2db4251678db7019cb461a81fbb02f58', 'launch.py': 'e3a9a66a55c43219ec302bea2b12d45ec3b3fa6fba6b546783b6c42509537500', 'test_publication.py': 'ace00d2e55156e95f54f75a071eff17eb2911f180418bff02f11d89e2ab76256', 'test_youtube_mcp.py': 'ea45abe9ecc570f07949c0ade73d4aed3679ad4584c73dd97622b600bceab795', 'youtube_mcp.py': '10b7cb2441d97c6f6eec4e39990d16b4872beba3938bf7548548037440371f02', 'youtube_publication.py': '6df6df6791271ba26e877d320cbe884d17ab2a1c56e98c4e8df8d799d353007a'}
 PREVIOUS_170 = {
     'google_broker.py': '091458684200d44ac479d0da216db495aa0a3561dce114c1e877f24871c5882b',
@@ -139,7 +207,9 @@ def hashes(root):
         digest, name = line.split("  ", 1)
         require(name in CORE and re.fullmatch(r"[a-f0-9]{64}", digest) and name not in result, "Invalid source manifest.")
         result[name] = digest
-    require(set(result) == CORE, "Incomplete source manifest.")
+    extra = root / 'youtube_collections.py'
+    legacy = root != PAYLOAD and set(result) == LEGACY_CORE and not extra.exists() and not extra.is_symlink()
+    require(set(result) == CORE or legacy, "Incomplete source manifest.")
     for name, digest in result.items():
         require(hashlib.sha256(regular(root / name)).hexdigest() == digest, "Connector source changed; review it before setup.")
     return result
@@ -168,7 +238,7 @@ def install_root(home, config):
     if entry is None:
         root = home / "Library" / "Application Support" / "Adovo YouTube MCP"
         if root.exists():
-            require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_APPROVED_REPLIES, PREVIOUS_COMMENT_READ, PREVIOUS_170, PREVIOUS_160, PREVIOUS_153, PREVIOUS_152, PREVIOUS_MERGED_FIELDS, PREVIOUS_LOCAL, PREVIOUS_FIELDS, PREVIOUS_ASSETS, PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "An unrecognized connector already occupies the installation folder.")
+            require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_110_PREVIEW, PREVIOUS_195, PREVIOUS_194, PREVIOUS_193, PREVIOUS_192, PREVIOUS_191, PREVIOUS_190, PREVIOUS_180, PREVIOUS_APPROVED_REPLIES, PREVIOUS_COMMENT_READ, PREVIOUS_170, PREVIOUS_160, PREVIOUS_153, PREVIOUS_152, PREVIOUS_MERGED_FIELDS, PREVIOUS_LOCAL, PREVIOUS_FIELDS, PREVIOUS_ASSETS, PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "An unrecognized connector already occupies the installation folder.")
     else:
         require(isinstance(entry, dict), "Existing youtube_local configuration is not a table.")
         args = entry.get("args", [])
@@ -178,7 +248,7 @@ def install_root(home, config):
         require(launch.is_absolute() and launch.name == "launch.py", "Expected an absolute reviewed launcher path.")
         root = launch.parent
         safe_directories(root, home)
-        require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_APPROVED_REPLIES, PREVIOUS_COMMENT_READ, PREVIOUS_170, PREVIOUS_160, PREVIOUS_153, PREVIOUS_152, PREVIOUS_MERGED_FIELDS, PREVIOUS_LOCAL, PREVIOUS_FIELDS, PREVIOUS_ASSETS, PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "Existing connector source needs review before updating.")
+        require(hashes(root) in (hashes(PAYLOAD), PREVIOUS_110_PREVIEW, PREVIOUS_195, PREVIOUS_194, PREVIOUS_193, PREVIOUS_192, PREVIOUS_191, PREVIOUS_190, PREVIOUS_180, PREVIOUS_APPROVED_REPLIES, PREVIOUS_COMMENT_READ, PREVIOUS_170, PREVIOUS_160, PREVIOUS_153, PREVIOUS_152, PREVIOUS_MERGED_FIELDS, PREVIOUS_LOCAL, PREVIOUS_FIELDS, PREVIOUS_ASSETS, PREVIOUS_READBACK, PREVIOUS_PENDING, PREVIOUS_UPDATE, PREVIOUS, LEGACY), "Existing connector source needs review before updating.")
     safe_directories(root, home)
     return root
 
@@ -295,6 +365,10 @@ def install(home, transaction, managed=False, allow_unconfigured=False):
     except BaseException:
         for name in old_names:
             os.replace(backup / name, root / name)
+        extra = root / 'youtube_collections.py'
+        if extra.name not in old_names and not (pending / extra.name).exists() and extra.is_file() and not extra.is_symlink():
+            if extra.read_bytes() == regular(PAYLOAD / extra.name):
+                extra.unlink()
         raise
     finally:
         shutil.rmtree(pending)

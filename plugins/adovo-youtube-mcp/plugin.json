@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "adovo-youtube-mcp",
-  "version": "1.8.0",
-  "description": "YouTube channel tools, publication and Google connection onboarding in one local package.",
+  "version": "1.10.0",
+  "description": "Manage YouTube playlists, Home sections, channel data and approved publication from one local package.",
   "author": {
     "name": "Adovo",
     "url": "https://www.adovo.ai"
@@ -14,8 +14,8 @@
       "onboardingSkill": "./skills/youtube-connect/SKILL.md",
       "interface": {
         "displayName": "Adovo YouTube MCP",
-        "shortDescription": "Connect YouTube channels and manage publication",
-        "longDescription": "Twenty local YouTube tools: channel reads, comment reads and approved replies, reviewed branding updates, Analytics, publication, existing-video metadata, thumbnail and caption updates, and guided Google connection across accounts.",
+        "shortDescription": "Manage YouTube channels, playlists and Home sections",
+        "longDescription": "30 channel tools and an offline confirmation test for YouTube playlists, mandatory owner confirmation for every YouTube write, scheduled uploads in private playlists, Home sections, Analytics, approved replies, branding, publication, video edits, thumbnails, captions and guided channel connections.",
         "developerName": "Adovo",
         "category": "Productivity",
         "capabilities": [
